@@ -1,14 +1,16 @@
-cmake_minimum_required(VERSION 3.22)
+CMake_minimum_required(VERSION 3.22)
 
 project(BackVerb VERSION 1.0.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+set(GH_BASE "https://github.com")
+
 include(FetchContent)
 FetchContent_Declare(
     JUCE
-    GIT_REPOSITORY https://github.com
+    GIT_REPOSITORY "${GH_BASE}/juce-framework/JUCE.git"
     GIT_TAG        8.0.4
     GIT_SHALLOW    TRUE
 )
