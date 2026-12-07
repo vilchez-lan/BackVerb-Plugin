@@ -199,7 +199,7 @@ KnobComponent::KnobComponent (juce::AudioProcessorValueTreeState& apvts,
 
     // Shift = ajuste fino (modo velocidad); doble clic = valor por defecto
     slider.setVelocityBasedMode (false);
-    slider.setVelocityModeParameters (1.0, 1, 0.0, true, juce::ModifierKeys::shiftKeyModifier);
+    slider.setVelocityModeParameters (1.0, 1, 0.0, true, juce::ModifierKeys::shiftModifier);
 
     addAndMakeVisible (slider);
 
