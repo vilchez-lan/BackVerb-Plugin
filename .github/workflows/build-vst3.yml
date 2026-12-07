@@ -1,0 +1,26 @@
+name: Build Windows VST3
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Descargar código del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar CMake (JUCE 8)
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Compilar VST3 y Standalone (Release)
+        run: cmake --build build --config Release --parallel
+
+      - name: Subir plugin BackVerb.vst3 listo para descargar
+        uses: actions/upload-artifact@v4
+        with:
+          name: BackVerb-Windows-VST3
+          path: build/BackVerb_artefacts/Release/VST3/BackVerb.vst3
