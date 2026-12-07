@@ -12,6 +12,33 @@ namespace
     constexpr double kBarMultipliers[4]  = { 0.5, 1.0, 2.0, 4.0 };   // 1/2, 1 BAR, 2 BARS, 4 BARS
     constexpr float  kHalfPi             = juce::MathConstants<float>::halfPi;
     constexpr float  kPi                 = juce::MathConstants<float>::pi;
+
+    constexpr double kMaxSampleSeconds   = 30.0;    // captura / carga de sample
+    constexpr double kMaxTailSeconds     = 8.0;     // cola máxima de la reverb en el render
+    constexpr int    kMinSampleSamples   = 64;
+
+    // DECAY (s) -> parámetros de juce::dsp::Reverb (100% húmeda; la mezcla se hace aparte)
+    juce::dsp::Reverb::Parameters makeReverbParams (float decay)
+    {
+        // RT60 aproximado de la reverb Freeverb: g = 10^(-3 * retardoMedio / RT60), retardo medio ~ 32 ms
+        const float g = std::pow (10.0f, -3.0f * 0.032f / juce::jmax (0.05f, decay));
+
+        juce::dsp::Reverb::Parameters p;
+        p.roomSize   = juce::jlimit (0.0f, 1.0f, (g - 0.7f) / 0.28f);
+        p.damping    = 0.40f;
+        p.wetLevel   = 0.33f;   // ganancia ~unidad (la reverb de JUCE aplica x3 internamente)
+        p.dryLevel   = 0.0f;
+        p.width      = 1.0f;
+        p.freezeMode = 0.0f;
+        return p;
+    }
+
+    // Espera (máx. ~200 ms) a que el hilo de audio salga de un bloque que usa un buffer compartido
+    void waitWhileSet (const std::atomic<bool>& flag)
+    {
+        for (int i = 0; i < 200 && flag.load(); ++i)
+            juce::Thread::sleep (1);
+    }
 }
 
 //==============================================================================
@@ -27,6 +54,8 @@ BackVerbAudioProcessor::BackVerbAudioProcessor()
     mixParam    = apvts.getRawParameterValue (BackVerb::ParamID::mix);
     syncParam   = apvts.getRawParameterValue (BackVerb::ParamID::sync);
     bypassParam = apvts.getRawParameterValue (BackVerb::ParamID::bypass);
+
+    formatManager.registerBasicFormats();   // WAV, AIFF (+ MP3 con JUCE_USE_MP3AUDIOFORMAT=1)
 }
 
 //==============================================================================
@@ -51,6 +80,26 @@ void BackVerbAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     scratchCapacity = juce::jmax (1, samplesPerBlock);
     reverbBuffer.setSize (2, scratchCapacity, false, true, false);
     reverbBuffer.clear();
+
+    // v2.0: sample (hasta 30 s a la frecuencia actual) + render de preescucha (sample + cola de reverb)
+    previewing.store (false);
+    waitWhileSet (audioInPreviewBlock);
+    previewPos.store (0);
+    previewLength.store (0);
+
+    const int newMaxSample = (int) std::ceil (kMaxSampleSeconds * currentSampleRate);
+    if (newMaxSample != maxSampleSamples)
+    {
+        recordActive.store (false);
+        recordSession.store (false);
+        waitWhileSet (audioInRecordBlock);
+        sampleLength.store (0);   // el sample anterior ya no es válido con otra frecuencia
+    }
+
+    maxSampleSamples = newMaxSample;
+    previewCapacity  = newMaxSample + (int) std::ceil (kMaxTailSeconds * currentSampleRate) + 1;
+    sampleBuffer.setSize (2, maxSampleSamples, false, true, false);
+    previewBuffer.setSize (2, previewCapacity, false, true, false);
 
     juce::dsp::ProcessSpec spec { currentSampleRate, (juce::uint32) scratchCapacity, 2 };
 
@@ -155,6 +204,25 @@ void BackVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     if (buffer.getNumChannels() < 2 || maxWindowSamples <= 0 || numSamples <= 0)
         return;
 
+    // ---- REC: graba la entrada del track (antes de cualquier procesado). Sin bloqueos ni asignaciones.
+    audioInRecordBlock.store (true);
+    if (recordActive.load() && maxSampleSamples > 0)
+    {
+        const int pos = recordedLength.load (std::memory_order_relaxed);
+        const int n = juce::jmin (numSamples, maxSampleSamples - pos);
+
+        if (n > 0)
+        {
+            sampleBuffer.copyFrom (0, pos, buffer, 0, 0, n);
+            sampleBuffer.copyFrom (1, pos, buffer, 1, 0, n);
+            recordedLength.store (pos + n);
+        }
+
+        if (pos + n >= maxSampleSamples)
+            recordActive.store (false);   // buffer lleno: la UI cierra la sesión
+    }
+    audioInRecordBlock.store (false);
+
     // ---- Tempo / posición del host (fallback seguro: 120 BPM, 4/4, marcha libre)
     const auto host = readHostInfo();
 
@@ -194,15 +262,7 @@ void BackVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     if (! juce::approximatelyEqual (decay, lastDecay))
     {
         lastDecay = decay;
-
-        // RT60 aproximado de la reverb Freeverb: g = 10^(-3 * retardoMedio / RT60), retardo medio ~ 32 ms
-        const float g = std::pow (10.0f, -3.0f * 0.032f / juce::jmax (0.05f, decay));
-        reverbParams.roomSize   = juce::jlimit (0.0f, 1.0f, (g - 0.7f) / 0.28f);
-        reverbParams.damping    = 0.40f;
-        reverbParams.wetLevel   = 0.33f;   // ganancia ~unidad (la reverb de JUCE aplica x3 internamente)
-        reverbParams.dryLevel   = 0.0f;    // la mezcla seca/húmeda la hace este procesador
-        reverbParams.width      = 1.0f;
-        reverbParams.freezeMode = 0.0f;
+        reverbParams = makeReverbParams (decay);
         reverb.setParameters (reverbParams);
     }
 
@@ -219,6 +279,26 @@ void BackVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         processChunk (buffer, offset, n, windowLen);
         offset += n;
     }
+
+    // ---- Preescucha: suma el render (invertido y procesado) a la salida
+    audioInPreviewBlock.store (true);
+    if (previewing.load())
+    {
+        const int len = previewLength.load();
+        const int pos = previewPos.load (std::memory_order_relaxed);
+        const int n = juce::jmin (numSamples, len - pos);
+
+        if (n > 0)
+        {
+            buffer.addFrom (0, 0, previewBuffer, 0, pos, n);
+            buffer.addFrom (1, 0, previewBuffer, 1, pos, n);
+        }
+
+        previewPos.store (pos + juce::jmax (0, n));
+        if (pos + n >= len)
+            previewing.store (false);
+    }
+    audioInPreviewBlock.store (false);
 }
 
 void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int offset, int numSamples, int windowLen) noexcept
@@ -338,4 +418,322 @@ void BackVerbAudioProcessor::setStateInformation (const void* data, int sizeInBy
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new BackVerbAudioProcessor();
+}
+
+//==============================================================================
+// v2.0: captura, carga, preescucha y render offline (hilo de mensajes)
+//==============================================================================
+bool BackVerbAudioProcessor::startRecording()
+{
+    if (maxSampleSamples <= 0)
+        return false;
+
+    if (recordActive.load())
+        return true;
+
+    stopPreview();
+
+    sampleLength.store (0);
+    recordedLength.store (0);
+    trimStart.store (0.0f);
+    trimEnd.store (1.0f);
+    recordSession.store (true);
+    recordActive.store (true);
+    return true;
+}
+
+void BackVerbAudioProcessor::stopRecording()
+{
+    if (! recordSession.exchange (false))
+        return;
+
+    recordActive.store (false);
+    waitWhileSet (audioInRecordBlock);   // el audio ya no escribe en sampleBuffer
+
+    const int n = recordedLength.load();
+    sampleLength.store (n >= kMinSampleSamples ? n : 0);
+    trimStart.store (0.0f);
+    trimEnd.store (1.0f);
+}
+
+double BackVerbAudioProcessor::getRecordedSeconds() const noexcept
+{
+    return (double) recordedLength.load() / currentSampleRate;
+}
+
+double BackVerbAudioProcessor::getSampleSeconds() const noexcept
+{
+    return (double) sampleLength.load() / currentSampleRate;
+}
+
+bool BackVerbAudioProcessor::loadSampleFromFile (const juce::File& file, juce::String& errorMessage)
+{
+    if (maxSampleSamples <= 0)
+    {
+        errorMessage = "The plugin is not ready yet. Start audio playback and try again.";
+        return false;
+    }
+
+    stopPreview();
+    stopRecording();
+
+    std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+    {
+        errorMessage = "Unsupported or unreadable audio file (WAV, AIFF or MP3).";
+        return false;
+    }
+
+    const double srcRate = reader->sampleRate;
+    const int numSrc = (int) juce::jmin (reader->lengthInSamples,
+                                         (juce::int64) std::ceil (kMaxSampleSeconds * srcRate));
+
+    juce::AudioBuffer<float> temp (2, juce::jmax (1, numSrc));
+    temp.clear();
+
+    if (! reader->read (&temp, 0, numSrc, 0, true, true))
+    {
+        errorMessage = "The audio file could not be decoded.";
+        return false;
+    }
+
+    if (reader->numChannels < 2)
+        temp.copyFrom (1, 0, temp, 0, 0, numSrc);   // mono -> estéreo
+
+    sampleLength.store (0);   // invalida el sample actual mientras se reemplaza
+    int outLen = 0;
+
+    if (std::abs (srcRate - currentSampleRate) < 0.5)
+    {
+        outLen = juce::jmin (numSrc, maxSampleSamples);
+        for (int ch = 0; ch < 2; ++ch)
+            sampleBuffer.copyFrom (ch, 0, temp, ch, 0, outLen);
+    }
+    else
+    {
+        // Remuestreo a la frecuencia del plugin (hilo de mensajes: puede asignar memoria)
+        const double ratio = srcRate / currentSampleRate;
+        outLen = juce::jmin (maxSampleSamples, (int) std::floor ((double) numSrc / ratio));
+
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            juce::LagrangeInterpolator interpolator;
+            interpolator.process (ratio, temp.getReadPointer (ch), sampleBuffer.getWritePointer (ch), outLen);
+        }
+    }
+
+    if (outLen < kMinSampleSamples)
+    {
+        errorMessage = "The audio file is too short.";
+        return false;
+    }
+
+    trimStart.store (0.0f);
+    trimEnd.store (1.0f);
+    sampleLength.store (outLen);
+    return true;
+}
+
+bool BackVerbAudioProcessor::computePeaks (std::vector<float>& mins, std::vector<float>& maxs, int numBins) const
+{
+    const int total = sampleLength.load();
+    if (total <= 0 || numBins <= 0 || recordActive.load())
+        return false;
+
+    mins.assign ((size_t) numBins, 0.0f);
+    maxs.assign ((size_t) numBins, 0.0f);
+
+    const float* l = sampleBuffer.getReadPointer (0);
+    const float* r = sampleBuffer.getReadPointer (1);
+
+    for (int b = 0; b < numBins; ++b)
+    {
+        const int s0 = (int) ((juce::int64) b * total / numBins);
+        const int s1 = juce::jmax (s0 + 1, (int) ((juce::int64) (b + 1) * total / numBins));
+
+        float mn = 0.0f, mx = 0.0f;
+        for (int i = s0; i < s1 && i < total; ++i)
+        {
+            mn = juce::jmin (mn, l[i], r[i]);
+            mx = juce::jmax (mx, l[i], r[i]);
+        }
+
+        mins[(size_t) b] = mn;
+        maxs[(size_t) b] = mx;
+    }
+
+    return true;
+}
+
+void BackVerbAudioProcessor::setTrim (float start, float end) noexcept
+{
+    constexpr float minGap = 0.005f;
+    start = juce::jlimit (0.0f, 1.0f - minGap, start);
+    end   = juce::jlimit (start + minGap, 1.0f, end);
+
+    trimStart.store (start);
+    trimEnd.store (end);
+}
+
+//------------------------------------------------------------------------------
+// Render offline: Reverb (DECAY) -> Inversión -> Curva exponencial (SWELL) -> Filtro (FILTER) -> Ganancia (MIX)
+bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out) const
+{
+    if (! hasSample())
+        return false;
+
+    const int total = sampleLength.load();
+    const int start = juce::jlimit (0, total - 1, (int) std::floor (trimStart.load() * (float) total));
+    const int end   = juce::jlimit (start + 1, total, (int) std::ceil (trimEnd.load() * (float) total));
+    const int segLen = end - start;
+
+    if (segLen < kMinSampleSamples)
+        return false;
+
+    const float decay  = decayParam->load();
+    const float swell  = swellParam->load();
+    const float cutoff = filterParam->load();
+    const float mix    = mixParam->load();
+    const double sr    = currentSampleRate;
+
+    // El fragmento + la cola de la reverb (que al invertir pasa a ser la subida previa al impacto)
+    const int tail = (int) std::ceil ((double) juce::jlimit (0.2f, (float) kMaxTailSeconds, decay) * sr);
+    const int totalLen = segLen + tail;
+
+    out.setSize (2, totalLen, false, true, false);
+    out.clear();
+    for (int ch = 0; ch < 2; ++ch)
+        out.copyFrom (ch, 0, sampleBuffer, ch, start, segLen);
+
+    // 1) Reverb 100% húmeda
+    {
+        constexpr int chunk = 512;
+        juce::dsp::Reverb offlineReverb;
+        offlineReverb.prepare ({ sr, (juce::uint32) chunk, 2 });
+        offlineReverb.setParameters (makeReverbParams (decay));
+
+        for (int pos = 0; pos < totalLen; pos += chunk)
+        {
+            const int n = juce::jmin (chunk, totalLen - pos);
+            juce::dsp::AudioBlock<float> block (out.getArrayOfWritePointers(), 2, (size_t) pos, (size_t) n);
+            offlineReverb.process (juce::dsp::ProcessContextReplacing<float> (block));
+        }
+    }
+
+    // 2) Inversión
+    out.reverse (0, totalLen);
+
+    // 3) Curva exponencial de subida (SWELL) + fades de borde de 5 ms
+    {
+        const float k = 1.0f + 0.06f * swell;
+        const float denom = std::exp (k) - 1.0f;
+        const int fade = juce::jmin (juce::roundToInt (0.005 * sr), totalLen / 4);
+
+        for (int i = 0; i < totalLen; ++i)
+        {
+            const float t = ((float) i + 0.5f) / (float) totalLen;
+            float gain = (std::exp (k * t) - 1.0f) / denom;
+
+            if (i < fade)
+                gain *= 0.5f * (1.0f - std::cos (kPi * (float) i / (float) fade));
+
+            const int remaining = totalLen - 1 - i;
+            if (remaining < fade)
+                gain *= 0.5f * (1.0f - std::cos (kPi * (float) remaining / (float) fade));
+
+            out.getWritePointer (0)[i] *= gain;
+            out.getWritePointer (1)[i] *= gain;
+        }
+    }
+
+    // 4) Filtro resonante (paso bajo)
+    {
+        juce::dsp::StateVariableTPTFilter<float> offlineFilter;
+        offlineFilter.prepare ({ sr, (juce::uint32) totalLen, 2 });
+        offlineFilter.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
+        offlineFilter.setResonance (1.2f);
+        offlineFilter.setCutoffFrequency (juce::jlimit (20.0f, (float) (sr * 0.45), cutoff));
+
+        juce::dsp::AudioBlock<float> block (out);
+        offlineFilter.process (juce::dsp::ProcessContextReplacing<float> (block));
+    }
+
+    // 5) Ganancia (MIX, misma ley equal-power que el motor en tiempo real) + protección anti-clip
+    out.applyGain (std::sin (juce::jlimit (0.0f, 1.0f, mix * 0.01f) * kHalfPi));
+
+    const float peak = out.getMagnitude (0, totalLen);
+    if (peak > 0.999f)
+        out.applyGain (0.999f / peak);
+
+    return true;
+}
+
+//------------------------------------------------------------------------------
+bool BackVerbAudioProcessor::startPreview()
+{
+    if (! hasSample())
+        return false;
+
+    stopPreview();   // el audio deja de leer previewBuffer antes de reescribirlo
+
+    juce::AudioBuffer<float> rendered;
+    if (! renderTrimmedOffline (rendered))
+        return false;
+
+    const int len = juce::jmin (rendered.getNumSamples(), previewCapacity);
+    for (int ch = 0; ch < 2; ++ch)
+        previewBuffer.copyFrom (ch, 0, rendered, ch, 0, len);
+
+    previewLength.store (len);
+    previewPos.store (0);
+    previewing.store (true);
+    return true;
+}
+
+void BackVerbAudioProcessor::stopPreview()
+{
+    previewing.store (false);
+    waitWhileSet (audioInPreviewBlock);
+}
+
+float BackVerbAudioProcessor::getPreviewProgress() const noexcept
+{
+    const int len = previewLength.load();
+    return len > 0 ? juce::jlimit (0.0f, 1.0f, (float) previewPos.load() / (float) len) : 0.0f;
+}
+
+//------------------------------------------------------------------------------
+juce::File BackVerbAudioProcessor::renderTrimmedToTempFile()
+{
+    juce::AudioBuffer<float> rendered;
+    if (! renderTrimmedOffline (rendered))
+        return {};
+
+    const auto tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory);
+
+    // Limpieza de renders antiguos (> 24 h)
+    for (auto& f : tempDir.findChildFiles (juce::File::findFiles, false, "BackVerb_*.wav"))
+        if (f.getLastModificationTime() < juce::Time::getCurrentTime() - juce::RelativeTime::days (1.0))
+            f.deleteFile();
+
+    // Nombre único: BackVerb_Transition_<fecha_hora>.wav
+    const auto stamp = juce::Time::getCurrentTime().formatted ("%Y%m%d_%H%M%S");
+    const auto file = tempDir.getNonexistentChildFile ("BackVerb_Transition_" + stamp, ".wav", false);
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
+    if (stream == nullptr)
+        return {};
+
+    std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (stream.get(), currentSampleRate, 2, 24, {}, 0));
+    if (writer == nullptr)
+        return {};
+
+    stream.release();   // el writer es ahora el dueño del stream
+
+    if (! writer->writeFromAudioSampleBuffer (rendered, 0, rendered.getNumSamples()))
+        return {};
+
+    writer.reset();     // cierra y vuelca el archivo
+    return file;
 }

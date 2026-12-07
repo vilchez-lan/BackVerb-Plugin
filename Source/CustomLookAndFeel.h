@@ -8,7 +8,7 @@ namespace BackVerbUI
     struct Theme
     {
         juce::Colour background, panel, displayBg, border, accent, raised, track, led,
-                     text, textDim, textOnAccent, bypassLed;
+                     text, textDim, textOnAccent, bypassLed, recordColour;
 
         static constexpr int numPresets = 5;
 
@@ -40,6 +40,7 @@ namespace BackVerbUI
             t.led        = juce::Colour (ledC);
             t.text       = juce::Colour (textC);
             t.bypassLed  = juce::Colour (bypassLedC);
+            t.recordColour = juce::Colour (0xffEF4444);   // REC activo (rojo)
             t.textDim      = t.text.withAlpha (0.65f);
             t.textOnAccent = contrastOn (t.accent, t.background, t.text);
             return t;
@@ -235,14 +236,16 @@ namespace BackVerbUI
         void drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&,
                                    bool highlighted, bool /*down*/) override
         {
-            auto r = button.getLocalBounds().toFloat().reduced (3.0f);
+            const bool compact = button.getProperties().contains ("compact");
+            auto r = button.getLocalBounds().toFloat().reduced (compact ? 1.5f : 3.0f);
             const float corner = r.getHeight() * 0.5f;
+            const auto onColour = button.getProperties().contains ("record") ? theme.recordColour : theme.accent;
 
             if (button.getToggleState())
             {
-                g.setColour (theme.accent.withAlpha (0.28f));
-                g.fillRoundedRectangle (r.expanded (2.0f), corner + 2.0f);
-                g.setColour (theme.accent);
+                g.setColour (onColour.withAlpha (0.28f));
+                g.fillRoundedRectangle (r.expanded (compact ? 1.5f : 2.0f), corner + 2.0f);
+                g.setColour (onColour);
                 g.fillRoundedRectangle (r, corner);
             }
             else
@@ -256,8 +259,12 @@ namespace BackVerbUI
 
         void drawButtonText (juce::Graphics& g, juce::TextButton& button, bool, bool) override
         {
-            g.setFont (Fonts::ui ((float) button.getHeight() * 0.36f, true));
-            g.setColour (button.getToggleState() ? theme.textOnAccent : theme.text);
+            const bool compact = button.getProperties().contains ("compact");
+            const auto onColour = button.getProperties().contains ("record") ? theme.recordColour : theme.accent;
+
+            g.setFont (Fonts::ui ((float) button.getHeight() * (compact ? 0.50f : 0.36f), true));
+            g.setColour (button.getToggleState() ? Theme::contrastOn (onColour, theme.background, theme.text)
+                                                 : theme.text);
             g.drawFittedText (button.getButtonText(), button.getLocalBounds(), juce::Justification::centred, 1);
         }
 

@@ -2,6 +2,8 @@
 
 #include <array>
 #include <atomic>
+#include <vector>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
 
@@ -50,6 +52,32 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     //==========================================================================
+    // v2.0 - Sample, recorte, preescucha y exportación.
+    // Estas funciones se llaman SOLO desde el hilo de mensajes; el hilo de audio
+    // únicamente toca atómicos y buffers preasignados.
+    bool startRecording();
+    void stopRecording();                                   // cierra la captura y deja el sample listo
+    bool isRecording() const noexcept { return recordActive.load(); }
+    double getRecordedSeconds() const noexcept;
+
+    bool loadSampleFromFile (const juce::File& file, juce::String& errorMessage);
+    bool hasSample() const noexcept { return sampleLength.load() > 0 && ! recordActive.load(); }
+    double getSampleSeconds() const noexcept;
+    bool computePeaks (std::vector<float>& mins, std::vector<float>& maxs, int numBins) const;
+
+    void setTrim (float start, float end) noexcept;         // normalizado 0..1
+    float getTrimStart() const noexcept { return trimStart.load(); }
+    float getTrimEnd() const noexcept   { return trimEnd.load(); }
+
+    bool startPreview();                                    // renderiza el recorte y lo reproduce
+    void stopPreview();
+    bool isPreviewing() const noexcept { return previewing.load(); }
+    float getPreviewProgress() const noexcept;
+
+    // Reverb -> Inversión -> Curva exponencial (SWELL) -> Filtro (FILTER) -> Ganancia (MIX)
+    juce::File renderTrimmedToTempFile();
+
+    //==========================================================================
     juce::AudioProcessorValueTreeState apvts;
 
 private:
@@ -65,6 +93,7 @@ private:
     HostInfo readHostInfo() const;
     void swapWindow() noexcept;
     void processChunk (juce::AudioBuffer<float>& buffer, int offset, int numSamples, int windowLen) noexcept;
+    bool renderTrimmedOffline (juce::AudioBuffer<float>& out) const;
 
     // Punteros atómicos a los parámetros (lectura lock-free en el hilo de audio)
     std::atomic<float>* decayParam  = nullptr;
@@ -74,7 +103,7 @@ private:
     std::atomic<float>* syncParam   = nullptr;
     std::atomic<float>* bypassParam = nullptr;
 
-    // DSP
+    // DSP en tiempo real
     juce::dsp::Reverb reverb;
     juce::dsp::Reverb::Parameters reverbParams;
     juce::dsp::StateVariableTPTFilter<float> filter;
@@ -108,6 +137,30 @@ private:
     float lastDecay = -1.0f;
 
     std::atomic<double> tailSeconds { 0.0 };
+
+    //==========================================================================
+    // v2.0 - Buffers y estado compartido con el hilo de audio
+    juce::AudioFormatManager formatManager;
+    juce::AudioBuffer<float> sampleBuffer;     // 2 canales, hasta 30 s (preasignado)
+    juce::AudioBuffer<float> previewBuffer;    // render procesado para la preescucha (preasignado)
+    int maxSampleSamples = 0;
+    int previewCapacity  = 0;
+
+    // Captura: el hilo de audio solo escribe sampleBuffer mientras recordActive == true
+    std::atomic<bool> recordActive        { false };
+    std::atomic<bool> recordSession       { false };   // sesión abierta (pendiente de cerrar en el hilo de mensajes)
+    std::atomic<bool> audioInRecordBlock  { false };
+    std::atomic<int>  recordedLength      { 0 };
+    std::atomic<int>  sampleLength        { 0 };       // 0 = no hay sample válido
+
+    std::atomic<float> trimStart { 0.0f };
+    std::atomic<float> trimEnd   { 1.0f };
+
+    // Preescucha: el hilo de audio solo lee previewBuffer mientras previewing == true
+    std::atomic<bool> previewing          { false };
+    std::atomic<bool> audioInPreviewBlock { false };
+    std::atomic<int>  previewLength       { 0 };
+    std::atomic<int>  previewPos          { 0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BackVerbAudioProcessor)
 };

@@ -25,7 +25,7 @@ void ReverseEnvelopeDisplay::setSwell (float newSwellPercent)
     }
 }
 
-void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
+void ReverseEnvelopeDisplay::paintSynthetic (juce::Graphics& g)
 {
     const auto b = getLocalBounds().toFloat();
     if (b.getWidth() < 8.0f || b.getHeight() < 8.0f)
@@ -199,7 +199,7 @@ KnobComponent::KnobComponent (juce::AudioProcessorValueTreeState& apvts,
 
     // Shift = ajuste fino (modo velocidad); doble clic = valor por defecto
     slider.setVelocityBasedMode (false);
-    slider.setVelocityModeParameters (1.0, 1, 0.0, true, juce::ModifierKeys::shiftModifier);
+    slider.setVelocityModeParameters (1.0, 1, 0.0, true, juce::ModifierKeys::shiftKeyModifier);
 
     addAndMakeVisible (slider);
 
@@ -282,6 +282,23 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
     // ---- visualizador
     addAndMakeVisible (display);
 
+    // ---- barra superior del visualizador: REC / LOAD / PLAY / DRAG WAV (v2.0)
+    display.onTrimChanged = [this] (float start, float end) { processorRef.setTrim (start, end); };
+
+    for (auto* b : { &recButton, &loadButton, &playButton })
+    {
+        b->getProperties().set ("compact", true);
+        addAndMakeVisible (*b);
+    }
+    recButton.getProperties().set ("record", true);
+
+    recButton.onClick  = [this] { toggleRecording(); };
+    loadButton.onClick = [this] { launchFileChooser(); };
+    playButton.onClick = [this] { togglePreview(); };
+
+    dragButton.renderFile = [this] { return processorRef.renderTrimmedToTempFile(); };
+    addAndMakeVisible (dragButton);
+
     // ---- pastillas de duración (mutuamente excluyentes)
     static const char* syncNames[4] = { "1/2", "1 BAR", "2 BARS", "4 BARS" };
     for (size_t i = 0; i < syncButtons.size(); ++i)
@@ -321,6 +338,9 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
 
     apvts.state.addListener (this);   // restaura el tema si el host recarga el estado
 
+    refreshSampleDisplay();           // si el editor se reabre con un sample ya cargado
+    startTimerHz (30);
+
     // ---- ventana redimensionable manteniendo 700x480
     setResizable (true, true);
     setResizeLimits (560, 384, 1400, 960);
@@ -330,6 +350,7 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
 
 BackVerbAudioProcessorEditor::~BackVerbAudioProcessorEditor()
 {
+    stopTimer();
     apvts.state.removeListener (this);
     cancelPendingUpdate();
     setLookAndFeel (nullptr);
@@ -419,6 +440,12 @@ void BackVerbAudioProcessorEditor::resized()
     presetBox.setBounds    (R (240.0f, 27.0f, 220.0f, 30.0f).toNearestInt());
     bypassButton.setBounds (R (578.0f, 27.0f,  92.0f, 30.0f).toNearestInt());
     paletteButton.setBounds (R (542.0f, 28.0f, 28.0f, 28.0f).toNearestInt());
+
+    // barra de sample (dentro de la franja superior del visualizador)
+    recButton.setBounds  (R (450.0f, 94.0f, 40.0f, 20.0f).toNearestInt());
+    loadButton.setBounds (R (496.0f, 94.0f, 44.0f, 20.0f).toNearestInt());
+    playButton.setBounds (R (546.0f, 94.0f, 44.0f, 20.0f).toNearestInt());
+    dragButton.setBounds (R (596.0f, 94.0f, 72.0f, 20.0f).toNearestInt());
 
     // visualizador (125 px de alto en escala 1:1)
     display.setBounds (R (24.0f, 88.0f, 652.0f, 125.0f).toNearestInt());
@@ -602,4 +629,397 @@ void BackVerbAudioProcessorEditor::valueTreeRedirected (juce::ValueTree&)
 void BackVerbAudioProcessorEditor::handleAsyncUpdate()
 {
     applyTheme (computeTheme());
+}
+
+//==============================================================================
+// ReverseEnvelopeDisplay - modo muestra: onda real + marcadores de recorte (v2.0)
+//==============================================================================
+void ReverseEnvelopeDisplay::setPeaks (std::vector<float> mins, std::vector<float> maxs)
+{
+    peakMin = std::move (mins);
+    peakMax = std::move (maxs);
+
+    if (peakMin.size() != peakMax.size())
+    {
+        peakMin.clear();
+        peakMax.clear();
+    }
+
+    repaint();
+}
+
+void ReverseEnvelopeDisplay::clearPeaks()
+{
+    peakMin.clear();
+    peakMax.clear();
+    activeDrag = Drag::none;
+    playhead = -1.0f;
+    repaint();
+}
+
+void ReverseEnvelopeDisplay::setTrim (float start, float end)
+{
+    start = juce::jlimit (0.0f, 1.0f, start);
+    end   = juce::jlimit (0.0f, 1.0f, end);
+
+    if (juce::approximatelyEqual (start, trimStart) && juce::approximatelyEqual (end, trimEnd))
+        return;
+
+    trimStart = start;
+    trimEnd = end;
+    repaint();
+}
+
+void ReverseEnvelopeDisplay::setSampleSeconds (double seconds)
+{
+    if (! juce::approximatelyEqual (seconds, sampleSeconds))
+    {
+        sampleSeconds = seconds;
+        repaint();
+    }
+}
+
+void ReverseEnvelopeDisplay::setRecording (bool isRecording, double seconds)
+{
+    const bool changed = (isRecording != recording);
+    recording = isRecording;
+    recordSeconds = seconds;
+
+    if (isRecording || changed)
+        repaint();
+}
+
+void ReverseEnvelopeDisplay::setPlayhead (float progress)
+{
+    if (juce::approximatelyEqual (progress, playhead))
+        return;
+
+    playhead = progress;
+    repaint();
+}
+
+float ReverseEnvelopeDisplay::xToNorm (float x) const
+{
+    return juce::jlimit (0.0f, 1.0f, x / (float) juce::jmax (1, getWidth()));
+}
+
+ReverseEnvelopeDisplay::Drag ReverseEnvelopeDisplay::pickMarker (float x) const
+{
+    const float w = (float) getWidth();
+    const float xs = trimStart * w;
+    const float xe = trimEnd * w;
+    const float hit = 10.0f * ((float) getHeight() / 125.0f);
+
+    const float ds = std::abs (x - xs);
+    const float de = std::abs (x - xe);
+
+    if (juce::jmin (ds, de) > hit)
+        return Drag::none;
+
+    if (std::abs (ds - de) < 1.0f)                 // marcadores solapados: decide por el lado
+        return x < xs ? Drag::start : Drag::end;
+
+    return ds < de ? Drag::start : Drag::end;
+}
+
+void ReverseEnvelopeDisplay::mouseMove (const juce::MouseEvent& e)
+{
+    const bool overMarker = hasPeaks() && ! recording && pickMarker (e.position.x) != Drag::none;
+    setMouseCursor (overMarker ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+}
+
+void ReverseEnvelopeDisplay::mouseDown (const juce::MouseEvent& e)
+{
+    activeDrag = (hasPeaks() && ! recording) ? pickMarker (e.position.x) : Drag::none;
+}
+
+void ReverseEnvelopeDisplay::mouseDrag (const juce::MouseEvent& e)
+{
+    if (activeDrag == Drag::none)
+        return;
+
+    constexpr float minGap = 0.01f;
+    const float v = xToNorm (e.position.x);
+
+    if (activeDrag == Drag::start)
+        trimStart = juce::jlimit (0.0f, trimEnd - minGap, v);
+    else
+        trimEnd = juce::jlimit (trimStart + minGap, 1.0f, v);
+
+    repaint();
+
+    if (onTrimChanged)
+        onTrimChanged (trimStart, trimEnd);
+}
+
+void ReverseEnvelopeDisplay::mouseUp (const juce::MouseEvent&)
+{
+    activeDrag = Drag::none;
+}
+
+void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
+{
+    if (! hasPeaks() && ! recording)
+    {
+        paintSynthetic (g);   // sin sample: onda sintética + rejilla al compás
+        return;
+    }
+
+    const auto& th = themeOf (*this);
+    const auto b = getLocalBounds().toFloat();
+    if (b.getWidth() < 8.0f || b.getHeight() < 8.0f)
+        return;
+
+    const float sc = b.getHeight() / 125.0f;
+    const float corner = 8.0f * sc;
+
+    juce::Path clip;
+    clip.addRoundedRectangle (b, corner);
+
+    juce::Graphics::ScopedSaveState state (g);
+    g.reduceClipRegion (clip, juce::AffineTransform());
+
+    g.fillAll (th.displayBg);
+
+    // área de onda (la franja superior queda libre para los botones)
+    const float topPad = 30.0f * sc;
+    const float bottomPad = 12.0f * sc;
+    const float areaH = b.getHeight() - topPad - bottomPad;
+    const float midY = b.getY() + topPad + areaH * 0.5f;
+    const float halfH = areaH * 0.5f;
+
+    g.setColour (th.accent.withAlpha (0.05f));
+    g.drawHorizontalLine (juce::roundToInt (midY - halfH * 0.5f), b.getX(), b.getRight());
+    g.drawHorizontalLine (juce::roundToInt (midY + halfH * 0.5f), b.getX(), b.getRight());
+    g.setColour (th.accent.withAlpha (0.12f));
+    g.drawHorizontalLine (juce::roundToInt (midY), b.getX(), b.getRight());
+
+    if (recording)
+    {
+        // ---- grabando: indicador REC + tiempo + barra de progreso (máx. 30 s)
+        const float pulse = 0.5f + 0.5f * std::sin ((float) juce::Time::getMillisecondCounter() * 0.008f);
+        const float dot = 6.0f * sc;
+
+        g.setColour (th.recordColour.withAlpha (0.55f + 0.45f * pulse));
+        g.fillEllipse (b.getCentreX() - 92.0f * sc, midY - dot, dot * 2.0f, dot * 2.0f);
+
+        g.setColour (th.text);
+        g.setFont (Fonts::mono (16.0f * sc, true));
+        g.drawText ("REC  " + juce::String (recordSeconds, 1) + " s / 30 s",
+                    juce::Rectangle<float> (b.getCentreX() - 78.0f * sc, midY - 12.0f * sc, 190.0f * sc, 24.0f * sc),
+                    juce::Justification::centredLeft, false);
+
+        const float frac = juce::jlimit (0.0f, 1.0f, (float) (recordSeconds / 30.0));
+        g.setColour (th.recordColour);
+        g.fillRect (b.getX(), b.getBottom() - 3.0f * sc, b.getWidth() * frac, 3.0f * sc);
+    }
+    else
+    {
+        // ---- forma de onda real
+        const int numBins = (int) peakMax.size();
+        const int w = (int) std::ceil (b.getWidth());
+
+        g.setColour (th.accent.withAlpha (0.90f));
+        for (int x = 0; x < w; ++x)
+        {
+            const int bin = juce::jlimit (0, numBins - 1, (int) ((juce::int64) x * numBins / juce::jmax (1, w)));
+            const float top = midY - peakMax[(size_t) bin] * halfH;
+            const float bottom = midY - peakMin[(size_t) bin] * halfH;
+            const float px = b.getX() + (float) x + 0.5f;
+            g.drawLine (px, top, px, juce::jmax (bottom, top + 1.0f), 1.0f);
+        }
+
+        // ---- área fuera de la selección, sombreada
+        const float xs = b.getX() + trimStart * b.getWidth();
+        const float xe = b.getX() + trimEnd * b.getWidth();
+
+        g.setColour (th.displayBg.withAlpha (0.72f));
+        g.fillRect (b.getX(), b.getY(), xs - b.getX(), b.getHeight());
+        g.fillRect (xe, b.getY(), b.getRight() - xe, b.getHeight());
+
+        // ---- marcadores Start / End Trim
+        const float handleW = 8.0f * sc;
+        const float handleH = 12.0f * sc;
+
+        for (const float x : { xs, xe })
+        {
+            g.setColour (th.accent);
+            g.drawLine (x, b.getY(), x, b.getBottom(), 2.0f * sc);
+
+            const juce::Rectangle<float> handle (x - handleW * 0.5f, b.getBottom() - handleH - 2.0f * sc, handleW, handleH);
+            g.fillRoundedRectangle (handle, 2.0f * sc);
+
+            g.setColour (th.textOnAccent);
+            g.drawLine (x - 1.2f * sc, handle.getY() + 3.0f * sc, x - 1.2f * sc, handle.getBottom() - 3.0f * sc, 1.0f);
+            g.drawLine (x + 1.2f * sc, handle.getY() + 3.0f * sc, x + 1.2f * sc, handle.getBottom() - 3.0f * sc, 1.0f);
+        }
+
+        // ---- progreso de la preescucha (sobre la selección)
+        if (playhead >= 0.0f)
+        {
+            const float px = xs + playhead * (xe - xs);
+            g.setColour (th.text.withAlpha (0.90f));
+            g.drawLine (px, b.getY() + topPad * 0.5f, px, b.getBottom(), 1.5f * sc);
+        }
+
+        // ---- rótulo
+        g.setColour (th.textDim);
+        g.setFont (Fonts::mono (10.5f * sc, true));
+        g.drawText ("SAMPLE  |  " + juce::String (sampleSeconds, 2) + " s  |  SEL "
+                        + juce::String (sampleSeconds * (double) (trimEnd - trimStart), 2) + " s",
+                    juce::Rectangle<float> (b.getX() + 10.0f * sc, b.getY() + 6.0f * sc, 230.0f * sc, 14.0f * sc),
+                    juce::Justification::centredLeft, false);
+    }
+
+    g.setColour (th.track);
+    g.drawRoundedRectangle (b.reduced (0.5f), corner, 1.0f);
+}
+
+//==============================================================================
+// DragWavButton
+//==============================================================================
+void DragWavButton::paint (juce::Graphics& g)
+{
+    const auto& th = themeOf (*this);
+
+    auto r = getLocalBounds().toFloat().reduced (1.5f);
+    const float corner = r.getHeight() * 0.5f;
+    const bool active = isEnabled() && (isMouseOver() || dragStarted);
+
+    g.setColour (active ? th.raised.brighter (0.12f) : th.raised);
+    g.fillRoundedRectangle (r, corner);
+    g.setColour (isEnabled() ? th.accent : th.border);
+    g.drawRoundedRectangle (r.reduced (0.5f), corner, active ? 1.6f : 1.0f);
+
+    // asa de arrastre (2 x 3 puntos)
+    const float dotR = r.getHeight() * 0.065f;
+    const float gx = r.getX() + r.getHeight() * 0.55f;
+    const float gy = r.getCentreY();
+    g.setColour (isEnabled() ? th.accent : th.textDim);
+    for (int col = 0; col < 2; ++col)
+        for (int row = -1; row <= 1; ++row)
+            g.fillEllipse (gx + (float) col * dotR * 3.0f - dotR,
+                           gy + (float) row * dotR * 3.0f - dotR, dotR * 2.0f, dotR * 2.0f);
+
+    g.setColour (th.text);
+    g.setFont (Fonts::ui (r.getHeight() * 0.52f, true));
+    g.drawText ("DRAG WAV", r.withTrimmedLeft (r.getHeight() * 1.2f), juce::Justification::centred, false);
+}
+
+void DragWavButton::mouseDown (const juce::MouseEvent&)
+{
+    dragStarted = false;
+}
+
+void DragWavButton::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragStarted || ! isEnabled() || e.getDistanceFromDragStart() < 6 || ! renderFile)
+        return;
+
+    dragStarted = true;
+
+    // Render offline al soltar el arrastre: Reverb -> Inversión -> SWELL -> Filtro -> MIX
+    const auto file = renderFile();
+    if (file.existsAsFile())
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
+
+    repaint();
+}
+
+//==============================================================================
+// Sample (v2.0): REC, LOAD, PLAY y sincronización de la UI
+//==============================================================================
+void BackVerbAudioProcessorEditor::refreshSampleDisplay()
+{
+    std::vector<float> mins, maxs;
+
+    if (processorRef.hasSample() && processorRef.computePeaks (mins, maxs, 1024))
+    {
+        display.setPeaks (std::move (mins), std::move (maxs));
+        display.setTrim (processorRef.getTrimStart(), processorRef.getTrimEnd());
+        display.setSampleSeconds (processorRef.getSampleSeconds());
+    }
+    else
+    {
+        display.clearPeaks();
+    }
+}
+
+void BackVerbAudioProcessorEditor::toggleRecording()
+{
+    if (processorRef.isRecording())
+    {
+        processorRef.stopRecording();
+        wasRecording = false;
+        refreshSampleDisplay();
+    }
+    else if (processorRef.startRecording())
+    {
+        wasRecording = true;
+        display.clearPeaks();
+    }
+}
+
+void BackVerbAudioProcessorEditor::togglePreview()
+{
+    if (processorRef.isPreviewing())
+        processorRef.stopPreview();
+    else
+        processorRef.startPreview();   // renderiza el recorte con los valores actuales de los controles
+}
+
+void BackVerbAudioProcessorEditor::launchFileChooser()
+{
+    fileChooser = std::make_unique<juce::FileChooser> ("Load audio sample", juce::File(), "*.wav;*.aif;*.aiff;*.mp3");
+
+    juce::Component::SafePointer<BackVerbAudioProcessorEditor> safe (this);
+    fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [safe] (const juce::FileChooser& chooser)
+                              {
+                                  const auto file = chooser.getResult();
+                                  if (safe != nullptr && file.existsAsFile())
+                                      safe->loadSampleFile (file);
+                              });
+}
+
+void BackVerbAudioProcessorEditor::loadSampleFile (const juce::File& file)
+{
+    juce::String error;
+    wasRecording = false;
+
+    if (processorRef.loadSampleFromFile (file, error))
+        refreshSampleDisplay();
+    else
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "BackVerb", error);
+}
+
+void BackVerbAudioProcessorEditor::timerCallback()
+{
+    const bool rec = processorRef.isRecording();
+
+    // El buffer se llenó (30 s): el audio paró la captura; cerramos la sesión aquí
+    if (wasRecording && ! rec)
+    {
+        processorRef.stopRecording();
+        refreshSampleDisplay();
+    }
+    wasRecording = rec;
+
+    const bool hasSample = processorRef.hasSample();
+    const bool previewing = processorRef.isPreviewing();
+
+    display.setRecording (rec, processorRef.getRecordedSeconds());
+    display.setPlayhead (previewing ? processorRef.getPreviewProgress() : -1.0f);
+
+    recButton.setToggleState (rec, juce::dontSendNotification);
+    playButton.setToggleState (previewing, juce::dontSendNotification);
+    playButton.setButtonText (previewing ? "STOP" : "PLAY");
+
+    loadButton.setEnabled (! rec);
+    playButton.setEnabled (hasSample && ! rec);
+    dragButton.setEnabled (hasSample && ! rec);
+
+    loadButton.setAlpha (rec ? 0.4f : 1.0f);
+    playButton.setAlpha (hasSample && ! rec ? 1.0f : 0.4f);
+    dragButton.setAlpha (hasSample && ! rec ? 1.0f : 0.4f);
 }
