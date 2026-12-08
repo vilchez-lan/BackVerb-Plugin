@@ -356,6 +356,48 @@ namespace BackVerbUI
         }
 
         //----------------------------------------------------------------------
+        // Deslizador lineal compacto (ej. Panel Blur en el menú de personalización)
+        void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
+                               float sliderPos, float /*minSliderPos*/, float /*maxSliderPos*/,
+                               juce::Slider::SliderStyle style, juce::Slider& slider) override
+        {
+            if (style != juce::Slider::LinearHorizontal)
+            {
+                LookAndFeel_V4::drawLinearSlider (g, x, y, width, height, sliderPos, 0.0f, 0.0f, style, slider);
+                return;
+            }
+
+            const float trackH = 6.0f;
+            const float cy = (float) y + (float) height * 0.5f;
+            const auto trackR = juce::Rectangle<float> ((float) x + 4.0f, cy - trackH * 0.5f,
+                                                        juce::jmax (8.0f, (float) width - 8.0f), trackH);
+
+            g.setColour (theme.displayBg);
+            g.fillRoundedRectangle (trackR, trackH * 0.5f);
+
+            const float fillW = juce::jlimit (0.0f, trackR.getWidth(), sliderPos - trackR.getX());
+            if (fillW > 0.5f)
+            {
+                g.setColour (theme.accent);
+                g.fillRoundedRectangle (trackR.withWidth (fillW), trackH * 0.5f);
+            }
+
+            g.setColour (juce::Colours::black);
+            g.drawRoundedRectangle (trackR, trackH * 0.5f, 1.2f);
+
+            const float thumbD = slider.isMouseOverOrDragging() ? 13.0f : 11.0f;
+            const float tx = juce::jlimit (trackR.getX(), trackR.getRight(), sliderPos);
+            const auto thumbR = juce::Rectangle<float> (thumbD, thumbD).withCentre ({ tx, cy });
+
+            g.setColour (juce::Colours::black);
+            g.fillEllipse (thumbR.translated (1.2f, 1.2f));
+            g.setColour (theme.accent);
+            g.fillEllipse (thumbR);
+            g.setColour (juce::Colours::black);
+            g.drawEllipse (thumbR, 1.5f);
+        }
+
+        //----------------------------------------------------------------------
         // Botones de barra de herramientas (4 px), botones de cabecera (compact),
         // y pastillas de tiempo TRANSITION / TREMOLO (con estética cómic cuando hay skin)
         void drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&,

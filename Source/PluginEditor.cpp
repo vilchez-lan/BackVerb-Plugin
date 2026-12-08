@@ -902,9 +902,7 @@ BpmControl::BpmControl()
 {
     setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
     setRepaintsOnMouseActivity (true);
-    
 }
-
 
 void BpmControl::setDisplayBpm (double bpm, bool isSyncedToHost)
 {
@@ -1211,6 +1209,68 @@ namespace
     const juce::Identifier themeIndexId   ("themeIndex");
     const juce::Identifier customAccentId ("customAccent");
     const juce::Identifier bgImagePathId  ("bgImagePath");
+    const juce::Identifier panelBlurId    ("panelBlur");
+
+    // Deslizador compacto de "Panel Blur" (0% - 100%) integrado en el menú de paleta
+    class PanelBlurMenuItem : public juce::PopupMenu::CustomComponent
+    {
+    public:
+        PanelBlurMenuItem (float initialBlur, std::function<void (float)> onBlurChanged)
+            : juce::PopupMenu::CustomComponent (false),
+              currentValue (juce::jlimit (0.0f, 100.0f, initialBlur)),
+              callback (std::move (onBlurChanged))
+        {
+            slider.setSliderStyle (juce::Slider::LinearHorizontal);
+            slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            slider.setRange (0.0, 100.0, 1.0);
+            slider.setValue ((double) currentValue, juce::dontSendNotification);
+            slider.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            slider.onValueChange = [this]
+            {
+                currentValue = (float) slider.getValue();
+                repaint();
+                if (callback)
+                    callback (currentValue);
+            };
+            addAndMakeVisible (slider);
+        }
+
+        void getIdealSize (int& idealWidth, int& idealHeight) override
+        {
+            idealWidth  = 216;
+            idealHeight = 46;
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto& th = themeOf (*this);
+            const auto area = getLocalBounds().reduced (10, 4);
+            const auto topRow = area.withHeight (18);
+
+            g.setFont (Fonts::ui (13.0f, true));
+            g.setColour (th.text);
+            g.drawText ("Panel Blur", topRow, juce::Justification::centredLeft, false);
+
+            g.setFont (Fonts::mono (12.5f, true));
+            g.setColour (currentValue > 0.0f ? th.accent : th.textDim);
+            g.drawText (juce::String (juce::roundToInt (currentValue)) + "%",
+                        topRow, juce::Justification::centredRight, false);
+        }
+
+        void resized() override
+        {
+            auto area = getLocalBounds().reduced (10, 4);
+            area.removeFromTop (19);
+            slider.setBounds (area);
+        }
+
+    private:
+        juce::Slider slider;
+        float currentValue = 0.0f;
+        std::function<void (float)> callback;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PanelBlurMenuItem)
+    };
 
     // ColourSelector que notifica cada cambio de color en vivo
     class AccentPicker : public juce::ColourSelector,
@@ -1258,7 +1318,8 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
     setLookAndFeel (&laf);
     laf.setTheme (computeTheme());   // tema guardado en el estado (por defecto: Street Lime)
 
-    // Restaurar imagen de fondo personalizada si existe en el estado
+    // Restaurar nivel de blur e imagen de fondo personalizada si existen en el estado
+    panelBlur = juce::jlimit (0.0f, 100.0f, (float) apvts.state.getProperty (panelBlurId, 0.0f));
     const auto savedBgPath = apvts.state.getProperty (bgImagePathId, juce::String()).toString();
     if (savedBgPath.isNotEmpty())
         loadBackgroundImage (juce::File (savedBgPath), false);
@@ -1577,29 +1638,53 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
 {
     const float s = uiScale;
     const auto& th = laf.getTheme();
-    const bool hasBg = bgImage.isValid();
+    const bool hasBg = backgroundImage.isValid();
 
     g.fillAll (th.background);
 
-    // Imagen de fondo personalizada cubriendo el plugin sin deformar proporciones (cover crop)
+    float destX = 0.0f, destY = 0.0f, destW = 0.0f, destH = 0.0f;
+
+    // 1) Imagen de fondo nítida cubriendo toda la ventana sin deformar proporciones (cover crop)
     if (hasBg)
     {
         const float w  = (float) getWidth();
         const float h  = (float) getHeight();
-        const float iw = (float) bgImage.getWidth();
-        const float ih = (float) bgImage.getHeight();
-        const float scale = juce::jmax (w / juce::jmax (1.0f, iw), h / juce::jmax (1.0f, ih));
-        const float dw = iw * scale;
-        const float dh = ih * scale;
+        const float iw = (float) backgroundImage.getWidth();
+        const float ih = (float) backgroundImage.getHeight();
+        const float coverScale = juce::jmax (w / juce::jmax (1.0f, iw), h / juce::jmax (1.0f, ih));
+
+        destW = iw * coverScale;
+        destH = ih * coverScale;
+        destX = (w - destW) * 0.5f;
+        destY = (h - destH) * 0.5f;
 
         g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-        g.drawImage (bgImage,
-                     (w - dw) * 0.5f, (h - dh) * 0.5f, dw, dh,
-                     0, 0, bgImage.getWidth(), bgImage.getHeight());
+        g.drawImage (backgroundImage,
+                     destX, destY, destW, destH,
+                     0, 0, backgroundImage.getWidth(), backgroundImage.getHeight());
     }
 
+    // 2) Blur exclusivo dentro de los 4 paneles principales + bordes negros (2.2 px) y sombras duras (+4 px)
+    const bool usePanelBlur = hasBg && panelBlur > 0.0f && blurredBackgroundImage.isValid();
+    const float corner = 10.0f * s;
+
     for (auto* r : { &headerPanel, &displayPanel, &syncPanel, &knobPanel })
+    {
+        if (usePanelBlur)
+        {
+            juce::Graphics::ScopedSaveState ss (g);
+            juce::Path panelClip;
+            panelClip.addRoundedRectangle (*r, corner);
+            g.reduceClipRegion (panelClip, juce::AffineTransform());
+
+            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            g.drawImage (blurredBackgroundImage,
+                         destX, destY, destW, destH,
+                         0, 0, blurredBackgroundImage.getWidth(), blurredBackgroundImage.getHeight());
+        }
+
         laf.drawPanel (g, *r, s);
+    }
 
     // ---- logo (barras de amplitud creciente) + título BACKVERB
     {
@@ -1858,6 +1943,163 @@ juce::Colour BackVerbAudioProcessorEditor::extractVibrantColour (const juce::Ima
               .withBrightness (juce::jlimit (0.55f, 0.96f, col.getBrightness()));
 }
 
+juce::Image BackVerbAudioProcessorEditor::createBlurredImage (const juce::Image& source, float blurPercent)
+{
+    if (! source.isValid() || blurPercent <= 0.0f)
+        return {};
+
+    const int srcW = source.getWidth();
+    const int srcH = source.getHeight();
+    if (srcW <= 0 || srcH <= 0)
+        return {};
+
+    // Escala de trabajo acotada para desenfoque instantáneo (<5 ms) al mover el deslizador
+    const int maxDim = juce::jmax (srcW, srcH);
+    const float downScale = maxDim > 960 ? (960.0f / (float) maxDim) : 1.0f;
+    const int w = juce::jmax (1, juce::roundToInt ((float) srcW * downScale));
+    const int h = juce::jmax (1, juce::roundToInt ((float) srcH * downScale));
+
+    juce::Image result (juce::Image::ARGB, w, h, true);
+    {
+        juce::Graphics g (result);
+        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        g.drawImage (source, 0, 0, w, h, 0, 0, srcW, srcH);
+    }
+
+    const int radius = juce::jlimit (1, 36, juce::roundToInt ((juce::jlimit (0.0f, 100.0f, blurPercent) / 100.0f) * 32.0f));
+    const int win = 2 * radius + 1;
+
+    std::vector<juce::uint32> bufA ((size_t) (w * h));
+    std::vector<juce::uint32> bufB ((size_t) (w * h));
+
+    juce::Image::BitmapData bmp (result, juce::Image::BitmapData::readWrite);
+    for (int y = 0; y < h; ++y)
+    {
+        for (int x = 0; x < w; ++x)
+        {
+            const auto* px = reinterpret_cast<const juce::PixelARGB*> (bmp.getPixelPointer (x, y));
+            bufA[(size_t) (y * w + x)] =
+                ((juce::uint32) px->getAlpha() << 24)
+              | ((juce::uint32) px->getRed()   << 16)
+              | ((juce::uint32) px->getGreen() << 8)
+              | ((juce::uint32) px->getBlue());
+        }
+    }
+
+    auto boxH = [w, h, radius, win] (const std::vector<juce::uint32>& src, std::vector<juce::uint32>& dst)
+    {
+        for (int y = 0; y < h; ++y)
+        {
+            const int row = y * w;
+            int sA = 0, sR = 0, sG = 0, sB = 0;
+
+            for (int k = -radius; k <= radius; ++k)
+            {
+                const juce::uint32 c = src[(size_t) (row + juce::jlimit (0, w - 1, k))];
+                sA += (int) ((c >> 24) & 0xff);
+                sR += (int) ((c >> 16) & 0xff);
+                sG += (int) ((c >> 8)  & 0xff);
+                sB += (int) (c & 0xff);
+            }
+
+            for (int x = 0; x < w; ++x)
+            {
+                dst[(size_t) (row + x)] =
+                    ((juce::uint32) (sA / win) << 24)
+                  | ((juce::uint32) (sR / win) << 16)
+                  | ((juce::uint32) (sG / win) << 8)
+                  | ((juce::uint32) (sB / win));
+
+                const juce::uint32 addC = src[(size_t) (row + juce::jlimit (0, w - 1, x + radius + 1))];
+                const juce::uint32 remC = src[(size_t) (row + juce::jlimit (0, w - 1, x - radius))];
+
+                sA += (int) ((addC >> 24) & 0xff) - (int) ((remC >> 24) & 0xff);
+                sR += (int) ((addC >> 16) & 0xff) - (int) ((remC >> 16) & 0xff);
+                sG += (int) ((addC >> 8)  & 0xff) - (int) ((remC >> 8)  & 0xff);
+                sB += (int) (addC & 0xff)         - (int) (remC & 0xff);
+            }
+        }
+    };
+
+    auto boxV = [w, h, radius, win] (const std::vector<juce::uint32>& src, std::vector<juce::uint32>& dst)
+    {
+        for (int x = 0; x < w; ++x)
+        {
+            int sA = 0, sR = 0, sG = 0, sB = 0;
+
+            for (int k = -radius; k <= radius; ++k)
+            {
+                const juce::uint32 c = src[(size_t) (juce::jlimit (0, h - 1, k) * w + x)];
+                sA += (int) ((c >> 24) & 0xff);
+                sR += (int) ((c >> 16) & 0xff);
+                sG += (int) ((c >> 8)  & 0xff);
+                sB += (int) (c & 0xff);
+            }
+
+            for (int y = 0; y < h; ++y)
+            {
+                dst[(size_t) (y * w + x)] =
+                    ((juce::uint32) (sA / win) << 24)
+                  | ((juce::uint32) (sR / win) << 16)
+                  | ((juce::uint32) (sG / win) << 8)
+                  | ((juce::uint32) (sB / win));
+
+                const juce::uint32 addC = src[(size_t) (juce::jlimit (0, h - 1, y + radius + 1) * w + x)];
+                const juce::uint32 remC = src[(size_t) (juce::jlimit (0, h - 1, y - radius) * w + x)];
+
+                sA += (int) ((addC >> 24) & 0xff) - (int) ((remC >> 24) & 0xff);
+                sR += (int) ((addC >> 16) & 0xff) - (int) ((remC >> 16) & 0xff);
+                sG += (int) ((addC >> 8)  & 0xff) - (int) ((remC >> 8)  & 0xff);
+                sB += (int) (addC & 0xff)         - (int) (remC & 0xff);
+            }
+        }
+    };
+
+    // 3 pasadas de box blur separable (~aproximación Gaussiana muy suave)
+    for (int pass = 0; pass < 3; ++pass)
+    {
+        boxH (bufA, bufB);
+        boxV (bufB, bufA);
+    }
+
+    for (int y = 0; y < h; ++y)
+    {
+        for (int x = 0; x < w; ++x)
+        {
+            const juce::uint32 v = bufA[(size_t) (y * w + x)];
+            auto* px = reinterpret_cast<juce::PixelARGB*> (bmp.getPixelPointer (x, y));
+            px->setARGB ((juce::uint8) ((v >> 24) & 0xff),
+                         (juce::uint8) ((v >> 16) & 0xff),
+                         (juce::uint8) ((v >> 8)  & 0xff),
+                         (juce::uint8) (v & 0xff));
+        }
+    }
+
+    return result;
+}
+
+void BackVerbAudioProcessorEditor::rebuildBlurredBackground()
+{
+    if (backgroundImage.isValid() && panelBlur > 0.0f)
+        blurredBackgroundImage = createBlurredImage (backgroundImage, panelBlur);
+    else
+        blurredBackgroundImage = {};
+}
+
+void BackVerbAudioProcessorEditor::setPanelBlur (float newBlurPercent, bool saveToState)
+{
+    const float clamped = juce::jlimit (0.0f, 100.0f, std::round (newBlurPercent));
+    if (juce::approximatelyEqual (clamped, panelBlur) && (clamped <= 0.0f || blurredBackgroundImage.isValid() || ! backgroundImage.isValid()))
+        return;
+
+    panelBlur = clamped;
+    if (saveToState)
+        apvts.state.setProperty (panelBlurId, (double) panelBlur, nullptr);
+
+    rebuildBlurredBackground();
+    repaint();
+}
+
 void BackVerbAudioProcessorEditor::launchBackgroundImageChooser()
 {
     fileChooser = std::make_unique<juce::FileChooser> ("Cargar Imagen de Fondo", juce::File(), "*.png;*.jpg;*.jpeg");
@@ -1886,8 +2128,9 @@ void BackVerbAudioProcessorEditor::loadBackgroundImage (const juce::File& file, 
         return;
     }
 
-    bgImage = loaded;
+    backgroundImage = loaded;
     laf.setHasBackgroundImage (true);
+    rebuildBlurredBackground();
 
     if (saveToState)
         apvts.state.setProperty (bgImagePathId, file.getFullPathName(), nullptr);
@@ -1898,7 +2141,8 @@ void BackVerbAudioProcessorEditor::loadBackgroundImage (const juce::File& file, 
 
 void BackVerbAudioProcessorEditor::clearBackgroundImage()
 {
-    bgImage = {};
+    backgroundImage = {};
+    blurredBackgroundImage = {};
     laf.setHasBackgroundImage (false);
     apvts.state.removeProperty (bgImagePathId, nullptr);
     sendLookAndFeelChange();
@@ -1907,17 +2151,17 @@ void BackVerbAudioProcessorEditor::clearBackgroundImage()
 
 void BackVerbAudioProcessorEditor::applyAutoColorFromImage()
 {
-    if (! bgImage.isValid())
+    if (! backgroundImage.isValid())
         return;
 
-    setCustomAccent (extractVibrantColour (bgImage));
+    setCustomAccent (extractVibrantColour (backgroundImage));
 }
 
 void BackVerbAudioProcessorEditor::showThemeMenu()
 {
     const bool hasCustom = apvts.state.getProperty (customAccentId, juce::String()).toString().isNotEmpty();
     const int current = juce::jlimit (0, Theme::numPresets - 1, (int) apvts.state.getProperty (themeIndexId, 0));
-    const bool hasBg = bgImage.isValid();
+    const bool hasBg = backgroundImage.isValid();
 
     juce::PopupMenu menu;
     for (int i = 0; i < Theme::numPresets; ++i)
@@ -1929,6 +2173,14 @@ void BackVerbAudioProcessorEditor::showThemeMenu()
     menu.addItem (200, "Cargar Imagen de Fondo...", true, false);
     menu.addItem (201, "Quitar Imagen de Fondo", hasBg, false);
     menu.addItem (202, "Auto-Color desde Imagen", hasBg, false);
+    menu.addSeparator();
+    menu.addCustomItem (300, std::make_unique<PanelBlurMenuItem> (
+        panelBlur,
+        [safe = juce::Component::SafePointer<BackVerbAudioProcessorEditor> (this)] (float v)
+        {
+            if (safe != nullptr)
+                safe->setPanelBlur (v, true);
+        }));
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&paletteButton),
                         [safe = juce::Component::SafePointer<BackVerbAudioProcessorEditor> (this)] (int result)
@@ -1944,7 +2196,7 @@ void BackVerbAudioProcessorEditor::showThemeMenu()
                                 safe->clearBackgroundImage();
                             else if (result == 202)
                                 safe->applyAutoColorFromImage();
-                            else
+                            else if (result >= 1 && result <= Theme::numPresets)
                                 safe->selectThemePreset (result - 1);
                         });
 }
@@ -1962,11 +2214,14 @@ void BackVerbAudioProcessorEditor::showAccentPicker()
     juce::CallOutBox::launchAsynchronously (std::move (picker), paletteButton.getBounds(), this);
 }
 
-// Cambios del estado (p. ej. el DAW recarga el proyecto): reaplicar el tema e imagen en el hilo de mensajes
+// Cambios del estado (p. ej. el DAW recarga el proyecto): reaplicar el tema, imagen y blur en el hilo de mensajes
 void BackVerbAudioProcessorEditor::valueTreePropertyChanged (juce::ValueTree& tree, const juce::Identifier& property)
 {
-    if (tree == apvts.state && (property == themeIndexId || property == customAccentId || property == bgImagePathId))
+    if (tree == apvts.state
+        && (property == themeIndexId || property == customAccentId || property == bgImagePathId || property == panelBlurId))
+    {
         triggerAsyncUpdate();
+    }
 }
 
 void BackVerbAudioProcessorEditor::valueTreeRedirected (juce::ValueTree&)
@@ -1978,12 +2233,17 @@ void BackVerbAudioProcessorEditor::handleAsyncUpdate()
 {
     applyTheme (computeTheme());
 
+    const float stateBlur = juce::jlimit (0.0f, 100.0f, (float) apvts.state.getProperty (panelBlurId, 0.0f));
+    const bool blurChanged = ! juce::approximatelyEqual (stateBlur, panelBlur);
+    panelBlur = stateBlur;
+
     const auto path = apvts.state.getProperty (bgImagePathId, juce::String()).toString();
     if (path.isEmpty())
     {
-        if (bgImage.isValid())
+        if (backgroundImage.isValid())
         {
-            bgImage = {};
+            backgroundImage = {};
+            blurredBackgroundImage = {};
             laf.setHasBackgroundImage (false);
             sendLookAndFeelChange();
             repaint();
@@ -1993,7 +2253,20 @@ void BackVerbAudioProcessorEditor::handleAsyncUpdate()
     {
         const juce::File f (path);
         if (f.existsAsFile())
+        {
             loadBackgroundImage (f, false);
+        }
+        else if (blurChanged)
+        {
+            rebuildBlurredBackground();
+            repaint();
+        }
+    }
+
+    if (blurChanged && backgroundImage.isValid())
+    {
+        rebuildBlurredBackground();
+        repaint();
     }
 }
 

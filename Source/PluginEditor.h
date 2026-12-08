@@ -231,6 +231,9 @@ private:
     void loadBackgroundImage (const juce::File& file, bool saveToState);
     void clearBackgroundImage();
     void applyAutoColorFromImage();
+    void setPanelBlur (float newBlurPercent, bool saveToState);
+    void rebuildBlurredBackground();
+    static juce::Image createBlurredImage (const juce::Image& source, float blurPercent);
     static juce::Colour extractVibrantColour (const juce::Image& image);
 
     // ---- sample v2.0 / v3.1
@@ -252,8 +255,10 @@ private:
 
     BackVerbUI::CustomLookAndFeel laf;
 
-    // imagen de fondo personalizada (Custom Skin)
-    juce::Image bgImage;
+    // imagen de fondo personalizada (Custom Skin) + caché desenfocada exclusiva para paneles
+    juce::Image backgroundImage;
+    juce::Image blurredBackgroundImage;
+    float panelBlur = 0.0f;
 
     // paneles (se recalculan en resized)
     juce::Rectangle<float> headerPanel, displayPanel, syncPanel, knobPanel;
