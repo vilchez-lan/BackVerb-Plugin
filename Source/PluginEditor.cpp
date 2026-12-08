@@ -127,6 +127,7 @@ void ReverseEnvelopeDisplay::paintEmptyGrid (juce::Graphics& g)
     const float sc = b.getHeight() / 128.0f;
     const float corner = 8.0f * sc;
     const auto& th = themeOf (*this);
+    const bool hasBg = hasBgImageOf (*this);
 
     juce::Path clip;
     clip.addRoundedRectangle (b, corner);
@@ -134,8 +135,8 @@ void ReverseEnvelopeDisplay::paintEmptyGrid (juce::Graphics& g)
     juce::Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (clip, juce::AffineTransform());
 
-    // Fondo negro puro (#0D0D0D)
-    g.fillAll (juce::Colour (0xff0D0D0D));
+    // Fondo negro puro (#0D0D0D) o semitransparente oscuro (alpha 0.78f) si hay skin activa
+    g.fillAll (hasBg ? juce::Colour (0xff0D0D0D).withAlpha (0.78f) : juce::Colour (0xff0D0D0D));
 
     // Rejilla cuadriculada limpia y vacía
     const float step = juce::jmax (12.0f, 16.0f * sc);
@@ -570,6 +571,7 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
     }
 
     const auto& th = themeOf (*this);
+    const bool hasBg = hasBgImageOf (*this);
     const auto b = getLocalBounds().toFloat();
     if (b.getWidth() < 8.0f || b.getHeight() < 8.0f)
         return;
@@ -583,7 +585,7 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
     juce::Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (clip, juce::AffineTransform());
 
-    g.fillAll (juce::Colour (0xff0D0D0D));
+    g.fillAll (hasBg ? juce::Colour (0xff0D0D0D).withAlpha (0.78f) : juce::Colour (0xff0D0D0D));
 
     // Rejilla cuadriculada sutil de fondo
     const float gridStep = juce::jmax (12.0f, 16.0f * sc);
@@ -900,6 +902,7 @@ BpmControl::BpmControl()
 {
     setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
     setRepaintsOnMouseActivity (true);
+    setTooltip ("Drag vertically, scroll, or click to enter Manual BPM (double-click resets to 120.0)");
 }
 
 void BpmControl::setDisplayBpm (double bpm, bool isSyncedToHost)
@@ -916,27 +919,30 @@ void BpmControl::setDisplayBpm (double bpm, bool isSyncedToHost)
 void BpmControl::paint (juce::Graphics& g)
 {
     const auto& th = themeOf (*this);
+    const bool hasBg = hasBgImageOf (*this);
     auto r = getLocalBounds().toFloat().reduced (1.0f);
     const float corner = 5.0f;
-    const float sh = 1.2f;
+    const float sh = hasBg ? 2.2f : 1.2f;
+    const float bw = hasBg ? 1.8f : 1.2f;
     const bool lit = isMouseOverOrDragging() || (editor != nullptr && editor->isVisible());
 
     g.setColour (juce::Colours::black.withAlpha (0.85f));
     g.fillRoundedRectangle (r.translated (sh, sh), corner);
 
-    g.setColour (lit ? th.raised.brighter (0.12f) : th.raised.withAlpha (0.92f));
+    g.setColour (lit ? th.raised.brighter (0.12f) : th.raised.withAlpha (0.94f));
     g.fillRoundedRectangle (r, corner);
 
-    g.setColour (lit ? th.accent.withAlpha (0.85f)
-                     : (synced ? juce::Colours::black.withAlpha (0.85f) : th.accent.withAlpha (0.75f)));
-    g.drawRoundedRectangle (r.reduced (0.4f), corner, 1.2f);
+    g.setColour (hasBg ? juce::Colours::black
+                       : (lit ? th.accent.withAlpha (0.85f)
+                              : (synced ? juce::Colours::black.withAlpha (0.85f) : th.accent.withAlpha (0.75f))));
+    g.drawRoundedRectangle (r.reduced (0.4f), corner, bw);
 
     if (editor != nullptr && editor->isVisible())
         return;
 
     const float h = r.getHeight();
     g.setFont (Fonts::mono (juce::jmax (10.5f, h * 0.48f), true));
-    g.setColour (synced ? th.textDim : th.accent);
+    g.setColour (synced ? (hasBg ? juce::Colours::white.withAlpha (0.85f) : th.textDim) : th.accent);
     g.drawFittedText (juce::String (currentBpm, 1) + " BPM",
                       r.reduced (4.0f, 0.0f).toNearestInt(),
                       juce::Justification::centred, 1);
@@ -1170,7 +1176,7 @@ void KnobComponent::paint (juce::Graphics& g)
                        title,
                        juce::Rectangle<float> (0.0f, 0.0f, (float) getWidth(), h * 0.16f),
                        Fonts::ui (juce::jmax (10.0f, h * 0.10f), true).withExtraKerningFactor (0.14f),
-                       withStroke ? th.text : th.textDim,
+                       withStroke ? juce::Colours::white : th.textDim,
                        juce::Justification::centred,
                        withStroke,
                        h / 126.0f);
@@ -1619,7 +1625,7 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
                            "BACKVERB",
                            juce::Rectangle<float> (52.0f * s, headerPanel.getY(), 110.0f * s, headerPanel.getHeight()),
                            juce::Font (juce::FontOptions (17.0f * s, juce::Font::bold).withKerningFactor (0.11f)),
-                           th.text,
+                           hasBg ? juce::Colours::white : th.text,
                            juce::Justification::centredLeft,
                            hasBg,
                            s);
@@ -1627,7 +1633,7 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
 
     // ---- etiquetas de la sección TRANSITION, TREMOLO y TEMPO + separador vertical
     const auto labelFont = juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold).withKerningFactor (0.12f));
-    const auto labelCol  = hasBg ? th.text : th.textDim;
+    const auto labelCol  = hasBg ? juce::Colours::white : th.textDim;
 
     drawBrutalistText (g,
                        "TRANSITION",
@@ -1639,8 +1645,8 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
                        juce::Rectangle<float> (28.0f * s, 276.0f * s, 94.0f * s, 25.0f * s),
                        labelFont, labelCol, juce::Justification::centredLeft, hasBg, s);
 
-    g.setColour (juce::Colours::black.withAlpha (0.55f));
-    g.drawLine (518.0f * s, 239.0f * s, 518.0f * s, 301.0f * s, juce::jmax (1.0f, 1.5f * s));
+    g.setColour (juce::Colours::black.withAlpha (hasBg ? 0.85f : 0.55f));
+    g.drawLine (518.0f * s, 239.0f * s, 518.0f * s, 301.0f * s, juce::jmax (1.2f, (hasBg ? 2.0f : 1.5f) * s));
 
     drawBrutalistText (g,
                        "TEMPO",
@@ -1708,18 +1714,21 @@ void BackVerbAudioProcessorEditor::resized()
 void PaletteButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
 {
     const auto& th = themeOf (*this);
+    const bool hasBg = hasBgImageOf (*this);
 
     auto r = getLocalBounds().toFloat().reduced (1.0f);
     const float corner = 5.0f;
+    const float sh = hasBg ? 2.0f : 1.4f;
+    const float bw = hasBg ? 1.8f : 1.2f;
 
     g.setColour (juce::Colours::black.withAlpha (0.85f));
-    g.fillRoundedRectangle (r.translated (1.4f, 1.4f), corner);
+    g.fillRoundedRectangle (r.translated (sh, sh), corner);
 
     g.setColour (down ? th.raised.brighter (0.18f)
-                      : (highlighted ? th.raised.brighter (0.12f) : th.raised.withAlpha (0.92f)));
+                      : (highlighted ? th.raised.brighter (0.12f) : th.raised.withAlpha (0.94f)));
     g.fillRoundedRectangle (r, corner);
-    g.setColour (highlighted || down ? th.accent.withAlpha (0.85f) : juce::Colours::black);
-    g.drawRoundedRectangle (r.reduced (0.4f), corner, 1.2f);
+    g.setColour ((highlighted || down) && ! hasBg ? th.accent.withAlpha (0.85f) : juce::Colours::black);
+    g.drawRoundedRectangle (r.reduced (0.4f), corner, bw);
 
     // cuerpo de la paleta + agujero del pulgar
     const auto icon = r.reduced (r.getHeight() * 0.22f);

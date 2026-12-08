@@ -109,7 +109,8 @@ namespace BackVerbUI
         }
     }
 
-    // Dibuja texto con contorno negro duro + sombra desplazada cuando hay skin de fondo
+    // Dibuja texto con contorno negro grueso (8 direcciones a 1.5 px + sombra dura +2.5 px)
+    // y texto blanco puro (#FFFFFF) encima cuando hay skin de fondo activa.
     inline void drawBrutalistText (juce::Graphics& g,
                                    const juce::String& text,
                                    juce::Rectangle<float> bounds,
@@ -123,25 +124,24 @@ namespace BackVerbUI
 
         if (withBlackStroke)
         {
-            const float o = juce::jmax (1.0f, 1.3f * scale);
-            const float sh = juce::jmax (1.5f, 2.0f * scale);
-            const auto bInt = bounds.toNearestInt();
+            const float o  = juce::jmax (1.2f, 1.5f * scale);
+            const float sh = juce::jmax (2.0f, 2.5f * scale);
 
             g.setColour (juce::Colours::black);
-            g.drawText (text, bInt.translated (juce::roundToInt (sh), juce::roundToInt (sh)), justification, false);
+            g.drawText (text, bounds.translated (sh, sh), justification, false);
 
-            static constexpr float dx[8] = { -1, 0, 1, -1, 1, -1, 0, 1 };
-            static constexpr float dy[8] = { -1, -1, -1, 0, 0, 1, 1, 1 };
+            static constexpr float dx[8] = { -1.0f,  0.0f, 1.0f, -1.0f, 1.0f, -1.0f, 0.0f, 1.0f };
+            static constexpr float dy[8] = { -1.0f, -1.0f, -1.0f, 0.0f, 0.0f,  1.0f, 1.0f, 1.0f };
             for (int i = 0; i < 8; ++i)
-            {
-                g.drawText (text,
-                            bounds.translated (dx[i] * o, dy[i] * o).toNearestInt(),
-                            justification, false);
-            }
+                g.drawText (text, bounds.translated (dx[i] * o, dy[i] * o), justification, false);
+
+            g.setColour (juce::Colours::white);
+            g.drawText (text, bounds, justification, false);
+            return;
         }
 
         g.setColour (textColour);
-        g.drawText (text, bounds.toNearestInt(), justification, false);
+        g.drawText (text, bounds, justification, false);
     }
 
     //==============================================================================
@@ -176,6 +176,11 @@ namespace BackVerbUI
             setColour (juce::Slider::trackColourId,             theme.accent.withAlpha (0.55f));
             setColour (juce::Slider::thumbColourId,             theme.accent);
 
+            setColour (juce::TextEditor::backgroundColourId,     theme.displayBg);
+            setColour (juce::TextEditor::textColourId,           theme.text);
+            setColour (juce::TextEditor::outlineColourId,        theme.accent);
+            setColour (juce::TextEditor::focusedOutlineColourId, theme.accent);
+
             setColour (juce::ComboBox::textColourId,    theme.text);
             setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
 
@@ -189,16 +194,46 @@ namespace BackVerbUI
         }
 
         //----------------------------------------------------------------------
-        // Panel Neo-Brutalista: sombra dura +4px en X/Y + fondo (translúcido 0.72 con skin) + borde negro 2px
+        // Panel Neo-Brutalista / Cómic Urbano:
+        // - Con imagen de fondo: tinte ultratransparente (0.06f), sombra dura exterior (+4 px, alpha 0.85f)
+        //   recortada para no manchar el interior transparente, y borde negro nítido de 2.2 px.
+        // - Sin imagen de fondo: panel opaco del tema, sombra negra dura (+4 px) y borde negro de 2.0 px.
         void drawPanel (juce::Graphics& g, juce::Rectangle<float> r, float scale) const
         {
             const float corner = 10.0f * scale;
             const float shadowOff = 4.0f * scale;
 
+            if (bgImageActive)
+            {
+                // Sombra sólida dura (+4 px en X/Y) dibujada únicamente fuera del panel transparente
+                {
+                    juce::Graphics::ScopedSaveState ss (g);
+                    juce::Path shadowClip;
+                    shadowClip.addRoundedRectangle (r.translated (shadowOff, shadowOff), corner);
+                    g.reduceClipRegion (shadowClip, juce::AffineTransform());
+
+                    juce::Path cutout;
+                    cutout.setUsingNonZeroWinding (false);
+                    cutout.addRectangle (r.translated (shadowOff, shadowOff).expanded (4.0f));
+                    cutout.addRoundedRectangle (r, corner);
+
+                    g.setColour (juce::Colours::black.withAlpha (0.85f));
+                    g.fillPath (cutout);
+                }
+
+                // Tinte ultratransparente para que la ilustración de fondo luzca íntegra
+                g.setColour (juce::Colours::black.withAlpha (0.06f));
+                g.fillRoundedRectangle (r, corner);
+
+                g.setColour (juce::Colours::black);
+                g.drawRoundedRectangle (r.reduced (0.5f), corner, 2.2f);
+                return;
+            }
+
             g.setColour (juce::Colours::black);
             g.fillRoundedRectangle (r.translated (shadowOff, shadowOff), corner);
 
-            g.setColour (bgImageActive ? theme.panel.withAlpha (0.72f) : theme.panel);
+            g.setColour (theme.panel);
             g.fillRoundedRectangle (r, corner);
 
             g.setColour (juce::Colours::black);
@@ -206,7 +241,10 @@ namespace BackVerbUI
         }
 
         //----------------------------------------------------------------------
-        // Perilla rotatoria: arco de progreso neón + cuerpo + borde fino + indicador
+        // Perilla rotatoria:
+        // - Anillo exterior negro nítido (2.0f px en #000000) rodeando el arco de progreso
+        // - Canal oscuro de contraste detrás del arco para que el color elegido resalte al máximo
+        // - Cuerpo metálico oscuro con borde negro nítido de 2.0f px e indicador en color de acento
         void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                                float sliderPos, float startAngle, float endAngle,
                                juce::Slider& slider) override
@@ -218,46 +256,71 @@ namespace BackVerbUI
 
             const auto centre = bounds.getCentre();
             const float r = d * 0.5f;
-            const float stroke = juce::jmax (3.0f, r * 0.14f);
-            const float arcR = r - stroke * 0.5f;
+            const float outerR = r - 1.5f;
+            const float stroke = juce::jmax (3.2f, r * 0.145f);
+            const float arcR = outerR - 2.2f - stroke * 0.5f;
             const float angle = startAngle + sliderPos * (endAngle - startAngle);
             const bool active = slider.isMouseOverOrDragging();
 
+            // Fondo oscuro circular del dial cuando hay skin para aislar el arco de progreso
+            if (bgImageActive)
+            {
+                g.setColour (juce::Colour (0xff0F0F12).withAlpha (0.78f));
+                g.fillEllipse (centre.x - outerR, centre.y - outerR, outerR * 2.0f, outerR * 2.0f);
+            }
+
+            // Pista del arco (oscura y nítida)
             juce::Path track;
             track.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, startAngle, endAngle, true);
-            g.setColour (theme.track);
+            g.setColour (bgImageActive ? juce::Colour (0xff1E1E22) : theme.track);
             g.strokePath (track, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
+            // Arco de progreso en color de acento a máxima intensidad
             if (sliderPos > 0.001f)
             {
                 juce::Path value;
                 value.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, startAngle, angle, true);
 
-                g.setColour (theme.accent.withAlpha (active ? 0.30f : 0.20f));
-                g.strokePath (value, juce::PathStrokeType (stroke * 2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-                g.setColour (theme.accent);
+                g.setColour (theme.accent.withAlpha (active ? 0.38f : 0.26f));
+                g.strokePath (value, juce::PathStrokeType (stroke * 2.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour (theme.accent.withAlpha (1.0f));
                 g.strokePath (value, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             }
 
-            const float bodyR = arcR - stroke * 1.3f;
+            // Anillo exterior negro nítido (2.0 px en #000000) rodeando el arco de progreso
+            g.setColour (juce::Colours::black);
+            g.drawEllipse (centre.x - outerR, centre.y - outerR, outerR * 2.0f, outerR * 2.0f, 2.0f);
+
+            // Sombra dura + cuerpo metálico oscuro de la perilla
+            const float bodyR = arcR - stroke * 1.15f;
             g.setColour (juce::Colours::black);
             g.fillEllipse (centre.x - bodyR + 2.0f, centre.y - bodyR + 2.0f, bodyR * 2.0f, bodyR * 2.0f);
 
-            juce::ColourGradient body (theme.panel.brighter (0.15f), centre.x, centre.y - bodyR,
-                                       theme.panel.darker (0.25f), centre.x, centre.y + bodyR, false);
+            const auto bodyTop = bgImageActive ? juce::Colour (0xff2B2B30) : theme.panel.brighter (0.15f);
+            const auto bodyBot = bgImageActive ? juce::Colour (0xff111114) : theme.panel.darker (0.25f);
+            juce::ColourGradient body (bodyTop, centre.x, centre.y - bodyR,
+                                       bodyBot, centre.x, centre.y + bodyR, false);
             g.setGradientFill (body);
             g.fillEllipse (centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f, bodyR * 2.0f);
-            g.setColour (active ? theme.accent : juce::Colours::black);
-            g.drawEllipse (centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f, bodyR * 2.0f, 1.5f);
 
-            const float w = juce::jmax (2.5f, bodyR * 0.11f);
+            // Contorno negro nítido (2.0 px) alrededor del cuerpo metálico oscuro
+            g.setColour (juce::Colours::black);
+            g.drawEllipse (centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f, bodyR * 2.0f, 2.0f);
+
+            if (active)
+            {
+                g.setColour (theme.accent.withAlpha (0.85f));
+                g.drawEllipse (centre.x - bodyR + 1.5f, centre.y - bodyR + 1.5f, (bodyR - 1.5f) * 2.0f, (bodyR - 1.5f) * 2.0f, 1.2f);
+            }
+
+            const float w = juce::jmax (2.6f, bodyR * 0.12f);
             juce::Path indicator;
             indicator.addRoundedRectangle (-w * 0.5f, -bodyR * 0.80f, w, bodyR * 0.50f, w * 0.5f);
-            g.setColour (theme.accent);
+            g.setColour (theme.accent.withAlpha (1.0f));
             g.fillPath (indicator, juce::AffineTransform::rotation (angle).translated (centre.x, centre.y));
 
             const float dot = juce::jmax (2.0f, bodyR * 0.09f);
-            g.setColour (theme.textDim.withAlpha (0.8f));
+            g.setColour (theme.textDim.withAlpha (0.85f));
             g.fillEllipse (centre.x - dot, centre.y - dot, dot * 2.0f, dot * 2.0f);
         }
 
@@ -266,11 +329,35 @@ namespace BackVerbUI
             auto* l = LookAndFeel_V4::createSliderTextBox (slider);
             l->setJustificationType (juce::Justification::centred);
             l->setFont (Fonts::mono (14.5f, true));
+            l->getProperties().set ("comicOutline", true);
             return l;
         }
 
+        void drawLabel (juce::Graphics& g, juce::Label& label) override
+        {
+            if (bgImageActive && ! label.isBeingEdited() && label.getProperties().contains ("comicOutline"))
+            {
+                const auto b = label.getLocalBounds().toFloat();
+                const auto textArea = getLabelBorderSize (label).subtractedFrom (label.getLocalBounds()).toFloat();
+                const float scale = juce::jmax (0.85f, b.getHeight() / 18.0f);
+
+                drawBrutalistText (g,
+                                   label.getText(),
+                                   textArea,
+                                   getLabelFont (label),
+                                   juce::Colours::white,
+                                   label.getJustificationType(),
+                                   true,
+                                   scale);
+                return;
+            }
+
+            LookAndFeel_V4::drawLabel (g, label);
+        }
+
         //----------------------------------------------------------------------
-        // Botones de barra de herramientas (4 px, sutiles) y pastillas de cabecera/tiempo (borde fino 1.2 px)
+        // Botones de barra de herramientas (4 px), botones de cabecera (compact),
+        // y pastillas de tiempo TRANSITION / TREMOLO (con estética cómic cuando hay skin)
         void drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&,
                                    bool highlighted, bool down) override
         {
@@ -306,7 +393,34 @@ namespace BackVerbUI
 
             auto r = button.getLocalBounds().toFloat().reduced (isCompact ? 1.0f : 1.5f);
             const float corner = isCompact ? 5.0f : r.getHeight() * 0.44f;
-            const float sh = isCompact ? 1.2f : 1.8f;
+
+            // Pastillas TRANSITION / TREMOLO con imagen de fondo:
+            // relleno blanco/claro o color de acento elegido, borde negro sólido 2.0 px y sombra dura +2.5 px
+            if (! isCompact && bgImageActive)
+            {
+                constexpr float sh = 2.5f;
+                g.setColour (juce::Colours::black.withAlpha (0.88f));
+                g.fillRoundedRectangle (r.translated (sh, sh), corner);
+
+                if (button.getToggleState())
+                {
+                    g.setColour (down ? onColour.darker (0.08f) : onColour.withAlpha (1.0f));
+                }
+                else
+                {
+                    const auto lightFill = down ? juce::Colour (0xffDCDCD6)
+                                                : (highlighted ? juce::Colours::white : juce::Colour (0xffF3F3EE));
+                    g.setColour (lightFill);
+                }
+                g.fillRoundedRectangle (r, corner);
+
+                g.setColour (juce::Colours::black);
+                g.drawRoundedRectangle (r.reduced (0.4f), corner, 2.0f);
+                return;
+            }
+
+            const float sh = isCompact ? (bgImageActive ? 2.0f : 1.2f) : 1.8f;
+            const float bw = (isCompact && bgImageActive) ? 1.8f : 1.2f;
 
             g.setColour (juce::Colours::black.withAlpha (0.85f));
             g.fillRoundedRectangle (r.translated (sh, sh), corner);
@@ -315,16 +429,16 @@ namespace BackVerbUI
             {
                 g.setColour (down ? onColour.darker (0.08f) : onColour);
                 g.fillRoundedRectangle (r, corner);
-                g.setColour (highlighted ? juce::Colours::white.withAlpha (0.65f) : juce::Colours::black);
-                g.drawRoundedRectangle (r.reduced (0.4f), corner, 1.2f);
+                g.setColour (highlighted && ! bgImageActive ? juce::Colours::white.withAlpha (0.65f) : juce::Colours::black);
+                g.drawRoundedRectangle (r.reduced (0.4f), corner, bw);
             }
             else
             {
                 g.setColour (down ? theme.raised.brighter (0.18f)
-                                  : (highlighted ? theme.raised.brighter (0.12f) : theme.raised.withAlpha (0.92f)));
+                                  : (highlighted ? theme.raised.brighter (0.12f) : theme.raised.withAlpha (0.94f)));
                 g.fillRoundedRectangle (r, corner);
-                g.setColour (highlighted ? theme.accent.withAlpha (0.85f) : juce::Colours::black.withAlpha (0.85f));
-                g.drawRoundedRectangle (r.reduced (0.4f), corner, 1.2f);
+                g.setColour (highlighted && ! bgImageActive ? theme.accent.withAlpha (0.85f) : juce::Colours::black);
+                g.drawRoundedRectangle (r.reduced (0.4f), corner, bw);
             }
         }
 
@@ -335,8 +449,17 @@ namespace BackVerbUI
             const auto onColour  = button.getProperties().contains ("record") ? theme.recordColour : theme.accent;
             const bool on        = button.getToggleState();
 
-            const auto textCol = on ? Theme::contrastOn (onColour, theme.background, theme.text)
-                                    : (highlighted ? theme.text.brighter (0.15f) : theme.text);
+            juce::Colour textCol;
+            if (! isToolbar && ! isCompact && bgImageActive)
+            {
+                const juce::Colour darkInk (0xff111111);
+                textCol = on ? Theme::contrastOn (onColour, darkInk, juce::Colours::white) : darkInk;
+            }
+            else
+            {
+                textCol = on ? Theme::contrastOn (onColour, theme.background, theme.text)
+                             : (highlighted ? theme.text.brighter (0.15f) : theme.text);
+            }
 
             if (isToolbar)
             {
@@ -403,21 +526,23 @@ namespace BackVerbUI
         }
 
         //----------------------------------------------------------------------
-        // Bypass: pastilla compacta con LED ámbar cuando está activo y borde 1.2 px
+        // Bypass: pastilla compacta con LED ámbar cuando está activo
         void drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
                                bool highlighted, bool /*down*/) override
         {
             auto r = button.getLocalBounds().toFloat().reduced (1.0f);
             const float h = r.getHeight();
             const bool bypassed = button.getToggleState();
+            const float sh = bgImageActive ? 2.0f : 1.4f;
+            const float bw = bgImageActive ? 1.8f : 1.2f;
 
             g.setColour (juce::Colours::black.withAlpha (0.85f));
-            g.fillRoundedRectangle (r.translated (1.4f, 1.4f), h * 0.5f);
+            g.fillRoundedRectangle (r.translated (sh, sh), h * 0.5f);
 
-            g.setColour (highlighted ? theme.raised.brighter (0.12f) : theme.raised.withAlpha (0.92f));
+            g.setColour (highlighted ? theme.raised.brighter (0.12f) : theme.raised.withAlpha (0.94f));
             g.fillRoundedRectangle (r, h * 0.5f);
-            g.setColour (bypassed ? theme.bypassLed : (highlighted ? theme.accent.withAlpha (0.85f) : juce::Colours::black));
-            g.drawRoundedRectangle (r.reduced (0.4f), h * 0.5f, 1.2f);
+            g.setColour (bypassed ? theme.bypassLed : (highlighted && ! bgImageActive ? theme.accent.withAlpha (0.85f) : juce::Colours::black));
+            g.drawRoundedRectangle (r.reduced (0.4f), h * 0.5f, bw);
 
             auto led = juce::Rectangle<float> (h * 0.25f, h * 0.25f)
                            .withCentre ({ r.getX() + h * 0.42f, r.getCentreY() });
@@ -441,21 +566,23 @@ namespace BackVerbUI
         }
 
         //----------------------------------------------------------------------
-        // ComboBox de presets refinado con borde 1.2 px
+        // ComboBox de presets
         void drawComboBox (juce::Graphics& g, int width, int height, bool isButtonDown,
                            int, int, int, int, juce::ComboBox& box) override
         {
             auto r = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (1.0f);
             const float corner = 5.0f;
             const bool lit = isButtonDown || box.isMouseOver (true) || box.hasKeyboardFocus (true);
+            const float sh = bgImageActive ? 2.0f : 1.4f;
+            const float bw = bgImageActive ? 1.8f : 1.2f;
 
             g.setColour (juce::Colours::black.withAlpha (0.85f));
-            g.fillRoundedRectangle (r.translated (1.4f, 1.4f), corner);
+            g.fillRoundedRectangle (r.translated (sh, sh), corner);
 
-            g.setColour (lit ? theme.raised.brighter (0.10f) : theme.raised.withAlpha (0.92f));
+            g.setColour (lit ? theme.raised.brighter (0.10f) : theme.raised.withAlpha (0.94f));
             g.fillRoundedRectangle (r, corner);
-            g.setColour (lit ? theme.accent.withAlpha (0.85f) : juce::Colours::black);
-            g.drawRoundedRectangle (r, corner, 1.2f);
+            g.setColour (lit && ! bgImageActive ? theme.accent.withAlpha (0.85f) : juce::Colours::black);
+            g.drawRoundedRectangle (r, corner, bw);
 
             const float cx = (float) width - (float) height * 0.50f;
             const float cy = (float) height * 0.5f;
