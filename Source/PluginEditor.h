@@ -17,6 +17,7 @@
 // - Grabación (REC): pulso rojo y barra de progreso (máx. 30 s)
 // - Muestra cargada: onda original tenue (alpha 0.25) + forma de onda procesada
 //   en vivo según SWELL, DECAY, MODE, TREMOLO y marcadores Start/End
+// - Zoom horizontal centrado en el cursor (1x..32x), pan/scrollbar y lectura exacta de tiempo
 // - Hereda de FileDragAndDropTarget (.wav, .aif, .aiff, .mp3, .flac)
 class ReverseEnvelopeDisplay : public juce::Component,
                                public juce::FileDragAndDropTarget
@@ -37,8 +38,10 @@ public:
     void setSampleSeconds (double seconds);
     void setRecording (bool isRecording, double seconds);
     void setPlayhead (float progress);                                  // < 0 = oculto
+    void resetZoom();
 
     std::function<void (float, float)> onTrimChanged;                   // (start, end)
+    std::function<void()> onTrimReleased;                               // al soltar marcador Start/End
     std::function<void (const juce::File&)> onFileDropped;              // drag & drop desde DAW/Windows
 
     void paint (juce::Graphics& g) override;
@@ -46,6 +49,8 @@ public:
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp (const juce::MouseEvent& e) override;
+    void mouseDoubleClick (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
     // ---- FileDragAndDropTarget
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
@@ -54,12 +59,22 @@ public:
     void filesDropped (const juce::StringArray& files, int x, int y) override;
 
 private:
-    enum class Drag { none, start, end };
+    enum class Drag { none, start, end, pan, scrollbar };
 
     void paintEmptyGrid (juce::Graphics& g);
     static bool isSupportedAudioFile (const juce::String& path);
+
+    float viewSpan() const noexcept { return 1.0f / zoomFactor; }
+    float normToX (float norm) const noexcept;
+    float xToNorm (float x) const noexcept;
+    void setZoomAround (float newZoom, float anchorNorm);
+
+    juce::Rectangle<float> getPlusButtonRect() const noexcept;
+    juce::Rectangle<float> getMinusButtonRect() const noexcept;
+    juce::Rectangle<float> getScrollbarTrackRect() const noexcept;
+    juce::Rectangle<float> getScrollbarThumbRect() const noexcept;
+
     Drag pickMarker (float x) const;
-    float xToNorm (float x) const;
 
     int syncIndex = 1;
     float swell = 60.0f;
@@ -74,6 +89,15 @@ private:
     bool recording = false;
     double recordSeconds = 0.0;
     float playhead = -1.0f;
+
+    // ---- Zoom horizontal & desplazamiento (pan / scrollbar)
+    float zoomFactor = 1.0f;
+    float viewStartNorm = 0.0f;
+    float panStartX = 0.0f;
+    float panStartView = 0.0f;
+    float scrollbarGrabOffset = 0.0f;
+    int hoveredZoomBtn = 0;   // 0 = ninguno, 1 = '+', -1 = '-'
+
     Drag activeDrag = Drag::none;
     bool fileDragOver = false;
 };

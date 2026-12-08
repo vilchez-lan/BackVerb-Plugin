@@ -3,7 +3,7 @@
 using namespace BackVerbUI;
 
 //==============================================================================
-// ReverseEnvelopeDisplay (v3.0)
+// ReverseEnvelopeDisplay (v3.0 + Zoom/Pan/Precisión de corte)
 //==============================================================================
 void ReverseEnvelopeDisplay::setSyncIndex (int newIndex)
 {
@@ -157,7 +157,7 @@ void ReverseEnvelopeDisplay::paintEmptyGrid (juce::Graphics& g)
 }
 
 //==============================================================================
-// ReverseEnvelopeDisplay - modo muestra y grabación
+// ReverseEnvelopeDisplay - modo muestra, zoom horizontal, pan y marcadores
 //==============================================================================
 void ReverseEnvelopeDisplay::setPeaks (std::vector<float> mins, std::vector<float> maxs)
 {
@@ -170,6 +170,9 @@ void ReverseEnvelopeDisplay::setPeaks (std::vector<float> mins, std::vector<floa
         peakMax.clear();
     }
 
+    zoomFactor = 1.0f;
+    viewStartNorm = 0.0f;
+    hoveredZoomBtn = 0;
     repaint();
 }
 
@@ -179,6 +182,16 @@ void ReverseEnvelopeDisplay::clearPeaks()
     peakMax.clear();
     activeDrag = Drag::none;
     playhead = -1.0f;
+    zoomFactor = 1.0f;
+    viewStartNorm = 0.0f;
+    hoveredZoomBtn = 0;
+    repaint();
+}
+
+void ReverseEnvelopeDisplay::resetZoom()
+{
+    zoomFactor = 1.0f;
+    viewStartNorm = 0.0f;
     repaint();
 }
 
@@ -223,17 +236,77 @@ void ReverseEnvelopeDisplay::setPlayhead (float progress)
     repaint();
 }
 
-float ReverseEnvelopeDisplay::xToNorm (float x) const
+float ReverseEnvelopeDisplay::normToX (float norm) const noexcept
 {
-    return juce::jlimit (0.0f, 1.0f, x / (float) juce::jmax (1, getWidth()));
+    const float w = (float) juce::jmax (1, getWidth());
+    return ((norm - viewStartNorm) / viewSpan()) * w;
+}
+
+float ReverseEnvelopeDisplay::xToNorm (float x) const noexcept
+{
+    const float w = (float) juce::jmax (1, getWidth());
+    return juce::jlimit (0.0f, 1.0f, viewStartNorm + (x / w) * viewSpan());
+}
+
+void ReverseEnvelopeDisplay::setZoomAround (float newZoom, float anchorNorm)
+{
+    newZoom = juce::jlimit (1.0f, 32.0f, newZoom);
+    const float oldSpan = viewSpan();
+    const float anchorFrac = juce::jlimit (0.0f, 1.0f, (anchorNorm - viewStartNorm) / oldSpan);
+
+    zoomFactor = newZoom;
+    const float newSpan = viewSpan();
+    viewStartNorm = juce::jlimit (0.0f, juce::jmax (0.0f, 1.0f - newSpan), anchorNorm - anchorFrac * newSpan);
+    repaint();
+}
+
+juce::Rectangle<float> ReverseEnvelopeDisplay::getPlusButtonRect() const noexcept
+{
+    const float sc = (float) getHeight() / 128.0f;
+    const float btnSize = 18.0f * sc;
+    const float bottomOffset = (zoomFactor > 1.001f ? 10.0f : 5.0f) * sc;
+    return { (float) getWidth() - 6.0f * sc - btnSize,
+             (float) getHeight() - bottomOffset - btnSize,
+             btnSize,
+             btnSize };
+}
+
+juce::Rectangle<float> ReverseEnvelopeDisplay::getMinusButtonRect() const noexcept
+{
+    const float sc = (float) getHeight() / 128.0f;
+    const float btnSize = 18.0f * sc;
+    const auto plusR = getPlusButtonRect();
+    return { plusR.getX() - 4.0f * sc - btnSize,
+             plusR.getY(),
+             btnSize,
+             btnSize };
+}
+
+juce::Rectangle<float> ReverseEnvelopeDisplay::getScrollbarTrackRect() const noexcept
+{
+    const float sc = (float) getHeight() / 128.0f;
+    const float h = 6.0f * sc;
+    const float pad = 4.0f * sc;
+    return { pad, (float) getHeight() - h - 1.5f * sc, juce::jmax (10.0f, (float) getWidth() - pad * 2.0f), h };
+}
+
+juce::Rectangle<float> ReverseEnvelopeDisplay::getScrollbarThumbRect() const noexcept
+{
+    const auto track = getScrollbarTrackRect();
+    const float span = viewSpan();
+    const float thumbW = juce::jmax (16.0f, track.getWidth() * span);
+    const float maxTravel = juce::jmax (0.0f, track.getWidth() - thumbW);
+    const float maxStart  = juce::jmax (0.0001f, 1.0f - span);
+    const float tx = track.getX() + (zoomFactor > 1.001f ? (viewStartNorm / maxStart) * maxTravel : 0.0f);
+    return { tx, track.getY(), thumbW, track.getHeight() };
 }
 
 ReverseEnvelopeDisplay::Drag ReverseEnvelopeDisplay::pickMarker (float x) const
 {
-    const float w = (float) getWidth();
-    const float xs = trimStart * w;
-    const float xe = trimEnd * w;
-    const float hit = 10.0f * ((float) getHeight() / 128.0f);
+    const float xs = normToX (trimStart);
+    const float xe = normToX (trimEnd);
+    const float sc = (float) getHeight() / 128.0f;
+    const float hit = juce::jmax (10.0f, 10.0f * sc);   // zona de agarre mínima de 10 px
 
     const float ds = std::abs (x - xs);
     const float de = std::abs (x - xe);
@@ -241,7 +314,7 @@ ReverseEnvelopeDisplay::Drag ReverseEnvelopeDisplay::pickMarker (float x) const
     if (juce::jmin (ds, de) > hit)
         return Drag::none;
 
-    if (std::abs (ds - de) < 1.0f)                 // marcadores solapados: decide por el lado
+    if (std::abs (ds - de) < 1.0f)                      // marcadores solapados: decide por el lado
         return x < xs ? Drag::start : Drag::end;
 
     return ds < de ? Drag::start : Drag::end;
@@ -249,13 +322,98 @@ ReverseEnvelopeDisplay::Drag ReverseEnvelopeDisplay::pickMarker (float x) const
 
 void ReverseEnvelopeDisplay::mouseMove (const juce::MouseEvent& e)
 {
-    const bool overMarker = hasPeaks() && ! recording && pickMarker (e.position.x) != Drag::none;
+    if (! hasPeaks() || recording)
+    {
+        if (hoveredZoomBtn != 0)
+        {
+            hoveredZoomBtn = 0;
+            repaint();
+        }
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        return;
+    }
+
+    int newHover = 0;
+    if (getPlusButtonRect().contains (e.position))
+        newHover = 1;
+    else if (getMinusButtonRect().contains (e.position))
+        newHover = -1;
+
+    if (newHover != hoveredZoomBtn)
+    {
+        hoveredZoomBtn = newHover;
+        repaint();
+    }
+
+    if (newHover != 0 || (zoomFactor > 1.001f && getScrollbarTrackRect().contains (e.position)))
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        return;
+    }
+
+    const bool overMarker = pickMarker (e.position.x) != Drag::none;
     setMouseCursor (overMarker ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
 }
 
 void ReverseEnvelopeDisplay::mouseDown (const juce::MouseEvent& e)
 {
-    activeDrag = (hasPeaks() && ! recording) ? pickMarker (e.position.x) : Drag::none;
+    if (! hasPeaks() || recording)
+    {
+        activeDrag = Drag::none;
+        return;
+    }
+
+    // 1) Botones '+' y '-' de zoom en esquina inferior derecha
+    if (getPlusButtonRect().contains (e.position))
+    {
+        setZoomAround (zoomFactor * 1.5f, viewStartNorm + viewSpan() * 0.5f);
+        activeDrag = Drag::none;
+        return;
+    }
+
+    if (getMinusButtonRect().contains (e.position))
+    {
+        setZoomAround (zoomFactor / 1.5f, viewStartNorm + viewSpan() * 0.5f);
+        activeDrag = Drag::none;
+        return;
+    }
+
+    // 2) Barra de desplazamiento horizontal inferior cuando hay zoom activo
+    if (zoomFactor > 1.001f && getScrollbarTrackRect().contains (e.position))
+    {
+        activeDrag = Drag::scrollbar;
+        const auto track = getScrollbarTrackRect();
+        const auto thumb = getScrollbarThumbRect();
+
+        if (thumb.contains (e.position))
+        {
+            scrollbarGrabOffset = e.position.x - thumb.getX();
+        }
+        else
+        {
+            scrollbarGrabOffset = thumb.getWidth() * 0.5f;
+            const float maxTravel = juce::jmax (1.0f, track.getWidth() - thumb.getWidth());
+            const float frac = juce::jlimit (0.0f, 1.0f, (e.position.x - scrollbarGrabOffset - track.getX()) / maxTravel);
+            viewStartNorm = frac * juce::jmax (0.0f, 1.0f - viewSpan());
+            repaint();
+        }
+        return;
+    }
+
+    // 3) Pan con botón central o derecho cuando hay zoom activo
+    if (zoomFactor > 1.001f && (e.mods.isMiddleButtonDown() || e.mods.isRightButtonDown()))
+    {
+        activeDrag = Drag::pan;
+        panStartX = e.position.x;
+        panStartView = viewStartNorm;
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        return;
+    }
+
+    // 4) Marcadores de recorte Start / End
+    activeDrag = pickMarker (e.position.x);
+    if (activeDrag == Drag::start || activeDrag == Drag::end)
+        repaint();
 }
 
 void ReverseEnvelopeDisplay::mouseDrag (const juce::MouseEvent& e)
@@ -263,12 +421,32 @@ void ReverseEnvelopeDisplay::mouseDrag (const juce::MouseEvent& e)
     if (activeDrag == Drag::none)
         return;
 
-    constexpr float minGap = 0.01f;
+    if (activeDrag == Drag::pan)
+    {
+        const float w = (float) juce::jmax (1, getWidth());
+        const float dxNorm = ((e.position.x - panStartX) / w) * viewSpan();
+        viewStartNorm = juce::jlimit (0.0f, juce::jmax (0.0f, 1.0f - viewSpan()), panStartView - dxNorm);
+        repaint();
+        return;
+    }
+
+    if (activeDrag == Drag::scrollbar)
+    {
+        const auto track = getScrollbarTrackRect();
+        const auto thumb = getScrollbarThumbRect();
+        const float maxTravel = juce::jmax (1.0f, track.getWidth() - thumb.getWidth());
+        const float frac = juce::jlimit (0.0f, 1.0f, (e.position.x - scrollbarGrabOffset - track.getX()) / maxTravel);
+        viewStartNorm = frac * juce::jmax (0.0f, 1.0f - viewSpan());
+        repaint();
+        return;
+    }
+
+    constexpr float minGap = 0.005f;
     const float v = xToNorm (e.position.x);
 
     if (activeDrag == Drag::start)
         trimStart = juce::jlimit (0.0f, trimEnd - minGap, v);
-    else
+    else if (activeDrag == Drag::end)
         trimEnd = juce::jlimit (trimStart + minGap, 1.0f, v);
 
     repaint();
@@ -279,7 +457,52 @@ void ReverseEnvelopeDisplay::mouseDrag (const juce::MouseEvent& e)
 
 void ReverseEnvelopeDisplay::mouseUp (const juce::MouseEvent&)
 {
+    const bool wasTrimDrag = (activeDrag == Drag::start || activeDrag == Drag::end);
+    const bool wasPanDrag  = (activeDrag == Drag::pan);
     activeDrag = Drag::none;
+
+    if (wasPanDrag)
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+
+    if (wasTrimDrag)
+    {
+        if (onTrimChanged)
+            onTrimChanged (trimStart, trimEnd);
+        if (onTrimReleased)
+            onTrimReleased();
+    }
+
+    repaint();
+}
+
+void ReverseEnvelopeDisplay::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! hasPeaks() || recording)
+        return;
+
+    if (! getPlusButtonRect().contains (e.position) && ! getMinusButtonRect().contains (e.position))
+        resetZoom();
+}
+
+void ReverseEnvelopeDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (! hasPeaks() || recording)
+        return;
+
+    if (std::abs (wheel.deltaY) > 0.0001f)
+    {
+        const float anchor = xToNorm (e.position.x);
+        const float factor = std::pow (2.0f, wheel.deltaY * 2.5f);
+        setZoomAround (zoomFactor * factor, anchor);
+    }
+
+    if (std::abs (wheel.deltaX) > 0.0001f && zoomFactor > 1.001f)
+    {
+        viewStartNorm = juce::jlimit (0.0f,
+                                      juce::jmax (0.0f, 1.0f - viewSpan()),
+                                      viewStartNorm - wheel.deltaX * viewSpan() * 0.6f);
+        repaint();
+    }
 }
 
 void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
@@ -314,9 +537,9 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
     for (float gy = b.getY() + gridStep; gy < b.getBottom(); gy += gridStep)
         g.drawHorizontalLine (juce::roundToInt (gy), b.getX(), b.getRight());
 
-    // área de onda (la franja superior queda libre para los botones)
+    // área de onda (la franja superior queda libre para los botones, inferior para scrollbar)
     const float topPad = 30.0f * sc;
-    const float bottomPad = 12.0f * sc;
+    const float bottomPad = (zoomFactor > 1.001f ? 14.0f : 12.0f) * sc;
     const float areaH = b.getHeight() - topPad - bottomPad;
     const float midY = b.getY() + topPad + areaH * 0.5f;
     const float halfH = areaH * 0.5f;
@@ -345,14 +568,16 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
     }
     else
     {
-        // ---- 1) Onda original tenue (alpha 0.25)
         const int numBins = (int) peakMax.size();
         const int w = (int) std::ceil (b.getWidth());
+        const float span = viewSpan();
 
+        // ---- 1) Onda original tenue (alpha 0.25) mapeada a la ventana de zoom actual
         g.setColour (th.text.withAlpha (0.25f));
         for (int x = 0; x < w; ++x)
         {
-            const int bin = juce::jlimit (0, numBins - 1, (int) ((juce::int64) x * numBins / juce::jmax (1, w)));
+            const float norm = viewStartNorm + ((float) x + 0.5f) / (float) juce::jmax (1, w) * span;
+            const int bin = juce::jlimit (0, numBins - 1, juce::roundToInt (norm * (float) (numBins - 1)));
             const float top = midY - peakMax[(size_t) bin] * halfH;
             const float bottom = midY - peakMin[(size_t) bin] * halfH;
             const float px = b.getX() + (float) x + 0.5f;
@@ -360,15 +585,10 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         }
 
         // ---- 2) Superposición en vivo de la onda resultante procesada (SWELL, DECAY, MODE, TREMOLO)
-        const float xs = b.getX() + trimStart * b.getWidth();
-        const float xe = b.getX() + trimEnd * b.getWidth();
-        const int xStartPx = juce::jlimit (0, w - 1, juce::roundToInt (trimStart * (float) w));
-        const int xEndPx   = juce::jlimit (xStartPx + 1, w, juce::roundToInt (trimEnd * (float) w));
-        const int selWidthPx = juce::jmax (1, xEndPx - xStartPx);
-
         const int binStart = juce::jlimit (0, numBins - 1, juce::roundToInt (trimStart * (float) (numBins - 1)));
         const int binEnd   = juce::jlimit (binStart + 1, numBins, juce::roundToInt (trimEnd * (float) numBins));
         const int binSpan  = juce::jmax (1, binEnd - binStart);
+        const float trimSpan = juce::jmax (0.0001f, trimEnd - trimStart);
 
         const float k = 1.0f + 0.06f * swell;
         const float denom = std::exp (k) - 1.0f;
@@ -381,26 +601,27 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         const int tremCount = tremCycles[tremoloIndex];
 
         g.setColour (th.accent.withAlpha (0.92f));
-        for (int x = xStartPx; x < xEndPx; ++x)
+        for (int x = 0; x < w; ++x)
         {
-            const float t = ((float) (x - xStartPx) + 0.5f) / (float) selWidthPx;
+            const float norm = viewStartNorm + ((float) x + 0.5f) / (float) juce::jmax (1, w) * span;
+            if (norm < trimStart || norm > trimEnd)
+                continue;
+
+            const float t = juce::jlimit (0.0f, 1.0f, (norm - trimStart) / trimSpan);
 
             int srcBin = binStart;
             if (modeIndex == 0)
             {
-                // REVERSE: lectura invertida + suavizado de densidad según DECAY
                 const int revOffset = juce::jlimit (0, binSpan - 1, (int) ((1.0f - t) * (float) (binSpan - 1)));
                 srcBin = binStart + revOffset;
             }
             else
             {
-                // STUTTER: repetición de la primera porción según subdivisión rítmica
                 const int sliceBins = juce::jmax (2, binSpan / stutCount);
                 const float slicePhase = std::fmod (t * (float) stutCount, 1.0f);
                 srcBin = binStart + juce::jlimit (0, sliceBins - 1, (int) (slicePhase * (float) sliceBins));
             }
 
-            // Densidad/sustain simulado según DECAY sobre los picos vecinos
             float peakAmp = juce::jmax (std::abs (peakMax[(size_t) srcBin]), std::abs (peakMin[(size_t) srcBin]));
             if (decayBlend > 0.01f)
             {
@@ -409,11 +630,9 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
                 peakAmp = peakAmp * (1.0f - decayBlend) + juce::jmax (peakAmp, nAmp) * decayBlend;
             }
 
-            // Curva SWELL
             const float expGain = (std::exp (k * t) - 1.0f) / denom;
             float envGain = (modeIndex == 0) ? expGain : ((1.0f - swellNorm) + swellNorm * expGain);
 
-            // Modulación TREMOLO
             if (tremCount > 0)
             {
                 const float tremPhase = std::fmod (t * (float) tremCount, 1.0f);
@@ -426,41 +645,167 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         }
 
         // ---- área fuera de la selección, sombreada
+        const float xs = b.getX() + normToX (trimStart);
+        const float xe = b.getX() + normToX (trimEnd);
+
         g.setColour (juce::Colour (0xff0D0D0D).withAlpha (0.72f));
-        g.fillRect (b.getX(), b.getY(), xs - b.getX(), b.getHeight());
-        g.fillRect (xe, b.getY(), b.getRight() - xe, b.getHeight());
+        if (xs > b.getX())
+            g.fillRect (b.getX(), b.getY(), juce::jmin (b.getRight(), xs) - b.getX(), b.getHeight());
+        if (xe < b.getRight())
+            g.fillRect (juce::jmax (b.getX(), xe), b.getY(), b.getRight() - juce::jmax (b.getX(), xe), b.getHeight());
 
-        // ---- marcadores Start / End Trim
-        const float handleW = 8.0f * sc;
+        // ---- marcadores Start / End mejorados (línea brillante + triángulo superior tipo bandera + asa inferior)
+        const float handleW = 9.0f * sc;
         const float handleH = 12.0f * sc;
+        const float triW = 9.0f * sc;
+        const float triH = 9.0f * sc;
+        const float triTop = b.getY() + topPad - 4.0f * sc;
+        const float handleBottomPad = (zoomFactor > 1.001f ? 9.5f : 3.0f) * sc;
 
-        for (const float x : { xs, xe })
+        auto drawMarker = [&] (float xPos, bool isStart, bool isActive)
         {
-            g.setColour (th.accent);
-            g.drawLine (x, b.getY(), x, b.getBottom(), 2.0f * sc);
+            if (xPos < b.getX() - 12.0f || xPos > b.getRight() + 12.0f)
+                return;
 
-            const juce::Rectangle<float> handle (x - handleW * 0.5f, b.getBottom() - handleH - 2.0f * sc, handleW, handleH);
+            // Halo suave detrás de la línea para visibilidad máxima
+            g.setColour (th.accent.withAlpha (isActive ? 0.45f : 0.22f));
+            g.drawLine (xPos, b.getY() + topPad * 0.70f, xPos, b.getBottom(), 4.5f * sc);
+
+            // Línea principal brillante
+            g.setColour (isActive ? juce::Colours::white : th.accent);
+            g.drawLine (xPos, b.getY() + topPad * 0.70f, xPos, b.getBottom(), 2.2f * sc);
+
+            // Triángulo superior tipo bandera (Start apunta a la derecha, End a la izquierda)
+            juce::Path flag;
+            if (isStart)
+            {
+                flag.startNewSubPath (xPos, triTop);
+                flag.lineTo (xPos + triW, triTop + triH * 0.5f);
+                flag.lineTo (xPos, triTop + triH);
+            }
+            else
+            {
+                flag.startNewSubPath (xPos, triTop);
+                flag.lineTo (xPos - triW, triTop + triH * 0.5f);
+                flag.lineTo (xPos, triTop + triH);
+            }
+            flag.closeSubPath();
+
+            g.setColour (isActive ? juce::Colours::white : th.accent);
+            g.fillPath (flag);
+            g.setColour (juce::Colours::black);
+            g.strokePath (flag, juce::PathStrokeType (1.2f * sc));
+
+            // Asa de agarre inferior
+            const juce::Rectangle<float> handle (xPos - handleW * 0.5f,
+                                                 b.getBottom() - handleH - handleBottomPad,
+                                                 handleW,
+                                                 handleH);
+            g.setColour (isActive ? juce::Colours::white : th.accent);
             g.fillRoundedRectangle (handle, 2.0f * sc);
+            g.setColour (juce::Colours::black);
+            g.drawRoundedRectangle (handle, 2.0f * sc, 1.0f);
 
             g.setColour (th.textOnAccent);
-            g.drawLine (x - 1.2f * sc, handle.getY() + 3.0f * sc, x - 1.2f * sc, handle.getBottom() - 3.0f * sc, 1.0f);
-            g.drawLine (x + 1.2f * sc, handle.getY() + 3.0f * sc, x + 1.2f * sc, handle.getBottom() - 3.0f * sc, 1.0f);
-        }
+            g.drawLine (xPos - 1.3f * sc, handle.getY() + 3.0f * sc, xPos - 1.3f * sc, handle.getBottom() - 3.0f * sc, 1.0f);
+            g.drawLine (xPos + 1.3f * sc, handle.getY() + 3.0f * sc, xPos + 1.3f * sc, handle.getBottom() - 3.0f * sc, 1.0f);
+        };
+
+        drawMarker (xs, true,  activeDrag == Drag::start);
+        drawMarker (xe, false, activeDrag == Drag::end);
 
         // ---- progreso de la preescucha (sobre la selección)
         if (playhead >= 0.0f)
         {
-            const float px = xs + playhead * (xe - xs);
-            g.setColour (th.text.withAlpha (0.95f));
-            g.drawLine (px, b.getY() + topPad * 0.5f, px, b.getBottom(), 1.8f * sc);
+            const float playNorm = trimStart + playhead * (trimEnd - trimStart);
+            const float px = b.getX() + normToX (playNorm);
+            if (px >= b.getX() && px <= b.getRight())
+            {
+                g.setColour (th.text.withAlpha (0.95f));
+                g.drawLine (px, b.getY() + topPad * 0.5f, px, b.getBottom(), 1.8f * sc);
+            }
         }
 
-        // ---- rótulo
+        // ---- etiqueta flotante con tiempo exacto mientras se arrastra Start o End
+        if (activeDrag == Drag::start || activeDrag == Drag::end)
+        {
+            auto formatExact = [] (double sec) -> juce::String
+            {
+                return sec < 0.1 ? juce::String (juce::roundToInt (sec * 1000.0)) + " ms"
+                                 : juce::String (sec, 2) + " s";
+            };
+
+            const bool isStart = (activeDrag == Drag::start);
+            const double markerSec = sampleSeconds * (double) (isStart ? trimStart : trimEnd);
+            const double selSec    = sampleSeconds * (double) (trimEnd - trimStart);
+            const juce::String badgeText = (isStart ? "START " : "END ")
+                                         + formatExact (markerSec)
+                                         + "  |  SEL "
+                                         + formatExact (selSec);
+
+            const auto font = Fonts::mono (10.5f * sc, true);
+            const float badgeW = juce::jmax (140.0f * sc, font.getStringWidthFloat (badgeText) + 14.0f * sc);
+            const float badgeH = 19.0f * sc;
+            const float anchorX = isStart ? xs : xe;
+            float bx = isStart ? (anchorX + 10.0f * sc) : (anchorX - badgeW - 10.0f * sc);
+            bx = juce::jlimit (b.getX() + 6.0f * sc, b.getRight() - badgeW - 6.0f * sc, bx);
+            const float by = b.getY() + topPad + 4.0f * sc;
+
+            const juce::Rectangle<float> badgeR (bx, by, badgeW, badgeH);
+            g.setColour (juce::Colours::black);
+            g.fillRoundedRectangle (badgeR.translated (2.0f, 2.0f), 4.0f * sc);
+            g.setColour (th.panel.withAlpha (0.94f));
+            g.fillRoundedRectangle (badgeR, 4.0f * sc);
+            g.setColour (th.accent);
+            g.drawRoundedRectangle (badgeR, 4.0f * sc, 1.4f);
+
+            g.setColour (th.text);
+            g.setFont (font);
+            g.drawText (badgeText, badgeR.toNearestInt(), juce::Justification::centred, false);
+        }
+
+        // ---- barra de desplazamiento horizontal cuando hay zoom activo
+        if (zoomFactor > 1.001f)
+        {
+            const auto track = getScrollbarTrackRect();
+            const auto thumb = getScrollbarThumbRect();
+
+            g.setColour (juce::Colours::black.withAlpha (0.75f));
+            g.fillRoundedRectangle (track, track.getHeight() * 0.5f);
+            g.setColour (th.accent.withAlpha (activeDrag == Drag::scrollbar ? 0.95f : 0.70f));
+            g.fillRoundedRectangle (thumb, thumb.getHeight() * 0.5f);
+        }
+
+        // ---- botones compactos '+' y '-' en la esquina inferior derecha
+        auto drawZoomBtn = [&] (juce::Rectangle<float> r, const char* symbol, int hoverId)
+        {
+            const bool isHover = (hoveredZoomBtn == hoverId);
+            const float c = 4.0f * sc;
+            g.setColour (juce::Colours::black);
+            g.fillRoundedRectangle (r.translated (1.5f, 1.5f), c);
+            g.setColour (isHover ? th.raised.brighter (0.18f) : th.raised.withAlpha (0.90f));
+            g.fillRoundedRectangle (r, c);
+            g.setColour (isHover ? th.accent : juce::Colours::black);
+            g.drawRoundedRectangle (r, c, 1.3f);
+
+            g.setColour (isHover ? th.accent : th.text);
+            g.setFont (Fonts::mono (13.0f * sc, true));
+            g.drawText (symbol, r.toNearestInt(), juce::Justification::centred, false);
+        };
+
+        drawZoomBtn (getMinusButtonRect(), "-", -1);
+        drawZoomBtn (getPlusButtonRect(),  "+",  1);
+
+        // ---- rótulo superior (incluye factor de zoom si > 1x)
+        juce::String infoText = "SAMPLE  |  " + juce::String (sampleSeconds, 2) + " s  |  SEL "
+                              + juce::String (sampleSeconds * (double) (trimEnd - trimStart), 2) + " s";
+        if (zoomFactor > 1.01f)
+            infoText += "  |  " + juce::String (zoomFactor, 1) + "x";
+
         g.setColour (th.textDim);
         g.setFont (Fonts::mono (10.5f * sc, true));
-        g.drawText ("SAMPLE  |  " + juce::String (sampleSeconds, 2) + " s  |  SEL "
-                        + juce::String (sampleSeconds * (double) (trimEnd - trimStart), 2) + " s",
-                    juce::Rectangle<float> (b.getX() + 10.0f * sc, b.getY() + 6.0f * sc, 250.0f * sc, 14.0f * sc),
+        g.drawText (infoText,
+                    juce::Rectangle<float> (b.getX() + 10.0f * sc, b.getY() + 6.0f * sc, 310.0f * sc, 14.0f * sc),
                     juce::Justification::centredLeft, false);
     }
 
@@ -686,7 +1031,15 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
     addAndMakeVisible (display);
 
     // ---- barra superior del visualizador: REC / LOAD / PLAY / DRAG WAV
-    display.onTrimChanged = [this] (float start, float end) { processorRef.setTrim (start, end); };
+    display.onTrimChanged = [this] (float start, float end)
+    {
+        processorRef.setTrim (start, end);
+    };
+    display.onTrimReleased = [this]
+    {
+        if (processorRef.isPreviewing())
+            processorRef.startPreview();   // re-renderiza de inmediato con el nuevo recorte si PLAY está activo
+    };
     display.onFileDropped = [this] (const juce::File& file) { loadSampleFile (file); };
 
     for (auto* b : { &recButton, &loadButton, &playButton })
@@ -1318,7 +1671,7 @@ void BackVerbAudioProcessorEditor::refreshSampleDisplay()
 {
     std::vector<float> mins, maxs;
 
-    if (processorRef.hasSample() && processorRef.computePeaks (mins, maxs, 1024))
+    if (processorRef.hasSample() && processorRef.computePeaks (mins, maxs, 4096))
     {
         display.setPeaks (std::move (mins), std::move (maxs));
         display.setTrim (processorRef.getTrimStart(), processorRef.getTrimEnd());
