@@ -9,8 +9,8 @@ namespace
     constexpr double kMaxWindowQuarters    = 16.0;    // 4 compases de 4/4
     constexpr double kEdgeFadeSeconds      = 0.005;
     constexpr double kSmoothSeconds        = 0.02;
-    constexpr double kBarMultipliers[4]    = { 0.5, 1.0, 2.0, 4.0 };   // 1/2, 1 BAR, 2 BARS, 4 BARS
-    constexpr double kStutterQuarters[3]   = { 0.5, 0.25, 0.125 };     // 1/8, 1/16, 1/32
+    constexpr double kBarMultipliers[4]    = { 0.5, 1.0, 2.0, 4.0 };    // 1/2, 1 BAR, 2 BARS, 4 BARS
+    constexpr double kStutterQuarters[3]   = { 0.5, 0.25, 0.125 };      // 1/8, 1/16, 1/32
     constexpr double kTremoloQuarters[4]   = { 0.0, 0.5, 0.25, 0.125 }; // OFF, 1/8, 1/16, 1/32
     constexpr float  kHalfPi               = juce::MathConstants<float>::halfPi;
     constexpr float  kPi                   = juce::MathConstants<float>::pi;
@@ -60,6 +60,9 @@ BackVerbAudioProcessor::BackVerbAudioProcessor()
     modeParam        = apvts.getRawParameterValue (BackVerb::ParamID::mode);
     stutterRateParam = apvts.getRawParameterValue (BackVerb::ParamID::stutterRate);
     tremoloParam     = apvts.getRawParameterValue (BackVerb::ParamID::tremolo);
+    effectOnParam    = apvts.getRawParameterValue (BackVerb::ParamID::effectOn);
+    tempoSyncParam   = apvts.getRawParameterValue (BackVerb::ParamID::tempoSync);
+    manualBpmParam   = apvts.getRawParameterValue (BackVerb::ParamID::manualBpm);
 
     formatManager.registerBasicFormats();   // WAV, AIFF, FLAC (+ MP3 con JUCE_USE_MP3AUDIOFORMAT=1)
 }
@@ -124,6 +127,9 @@ void BackVerbAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
 
     bypassSmoothed.reset (currentSampleRate, kSmoothSeconds);
     bypassSmoothed.setCurrentAndTargetValue (bypassParam->load() > 0.5f ? 1.0f : 0.0f);
+
+    effectOnSmoothed.reset (currentSampleRate, kSmoothSeconds);
+    effectOnSmoothed.setCurrentAndTargetValue (effectOnParam->load() > 0.5f ? 1.0f : 0.0f);
 
     swellSmoothed.reset (currentSampleRate, 0.05);
     swellSmoothed.setCurrentAndTargetValue (swellParam->load());
@@ -230,21 +236,24 @@ void BackVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     }
     audioInRecordBlock.store (false);
 
-    // ---- Tempo / posición del host (fallback seguro: 120 BPM, 4/4, marcha libre)
+    // ---- Tempo / posición del host vs BPM manual (v3.1)
     const auto host = readHostInfo();
+    const double hostBpmClamped = juce::jlimit (kMinBpm, kMaxBpm, host.bpm);
+    lastHostBpm.store (hostBpmClamped, std::memory_order_relaxed);
+
+    const bool isTempoSync = tempoSyncParam->load() > 0.5f;
+    const double manualBpm = juce::jlimit (40.0, 240.0, (double) manualBpmParam->load());
+    const double bpm       = isTempoSync ? hostBpmClamped : manualBpm;
 
     const int syncIdx = juce::jlimit (0, 3, (int) std::lround (syncParam->load()));
     const double windowQuarters = juce::jmin (kMaxWindowQuarters, host.quartersPerBar * kBarMultipliers[syncIdx]);
-    const double bpm = juce::jlimit (kMinBpm, kMaxBpm, host.bpm);
-    lastHostBpm.store (bpm, std::memory_order_relaxed);
-
     const double samplesPerQuarter = 60.0 / bpm * currentSampleRate;
 
     const int windowLen = juce::jlimit (juce::jmin (1024, maxWindowSamples), maxWindowSamples,
                                         (int) std::lround (windowQuarters * samplesPerQuarter));
     tailSeconds.store ((double) windowLen / currentSampleRate);
 
-    // ---- Parámetros v3.0: modo dual (REVERSE / STUTTER) + TREMOLO
+    // ---- Parámetros v3.0 / v3.1: modo dual (REVERSE / STUTTER) + TREMOLO
     const int modeIdx        = juce::jlimit (0, 1, (int) std::lround (modeParam->load()));
     const int stutterRateIdx = juce::jlimit (0, 2, (int) std::lround (stutterRateParam->load()));
     const int tremoloIdx     = juce::jlimit (0, 3, (int) std::lround (tremoloParam->load()));
@@ -255,8 +264,8 @@ void BackVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         ? juce::jmax (16.0, kTremoloQuarters[tremoloIdx] * samplesPerQuarter)
         : 0.0;
 
-    // ---- Alineación de la ventana a la rejilla musical del DAW
-    const bool hostRunning = host.playing && host.hasPpq;
+    // ---- Alineación de la ventana a la rejilla musical del DAW (solo si tempoSync está activo)
+    const bool hostRunning = isTempoSync && host.playing && host.hasPpq;
     if (hostRunning)
     {
         double phase = std::fmod (host.ppq, windowQuarters);
@@ -288,6 +297,7 @@ void BackVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
 
     mixSmoothed.setTargetValue (juce::jlimit (0.0f, 1.0f, mixParam->load() * 0.01f));
     bypassSmoothed.setTargetValue (bypassParam->load() > 0.5f ? 1.0f : 0.0f);
+    effectOnSmoothed.setTargetValue (effectOnParam->load() > 0.5f ? 1.0f : 0.0f);
     swellSmoothed.setTargetValue (juce::jlimit (0.0f, 100.0f, swellParam->load()));
     cutoffSmoothed.setTargetValue (juce::jlimit (20.0f, (float) (currentSampleRate * 0.45), filterParam->load()));
 
@@ -302,7 +312,7 @@ void BackVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         offset += n;
     }
 
-    // ---- Preescucha: suma el render (procesado) a la salida
+    // ---- Preescucha: suma el render (procesado o limpio si effectOn=OFF) a la salida
     audioInPreviewBlock.store (true);
     if (previewing.load())
     {
@@ -406,10 +416,10 @@ void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer,
                 const int avail = playLen - playValidFrom;
                 if (avail > 0)
                 {
-                    const int effSlice  = juce::jlimit (1, avail, stutterSliceLen);
+                    const int effSlice   = juce::jlimit (1, avail, stutterSliceLen);
                     const int posInSlice = playPos % effSlice;
-                    const int idx       = playValidFrom + posInSlice;
-                    const int sliceFade = juce::jmin (fadeSamples, effSlice / 6);
+                    const int idx        = playValidFrom + posInSlice;
+                    const int sliceFade  = juce::jmin (fadeSamples, effSlice / 6);
 
                     const float t = ((float) playPos + 0.5f) / (float) playLen;
                     const float k = 1.0f + 0.06f * swell;
@@ -464,9 +474,12 @@ void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer,
         wetL = filter.processSample (0, wetL);
         wetR = filter.processSample (1, wetR);
 
-        // 6) Mezcla equal-power + bypass con crossfade
-        const float m = mixSmoothed.getNextValue();
-        const float b = bypassSmoothed.getNextValue();
+        // 6) Mezcla equal-power + bypass + effectOn (ON/OFF escucha limpia)
+        const float m   = mixSmoothed.getNextValue();
+        const float b   = bypassSmoothed.getNextValue();
+        const float eff = effectOnSmoothed.getNextValue();
+        const float active = eff * (1.0f - b);
+
         const float wetGain = std::sin (m * kHalfPi);
         const float dryGain = std::cos (m * kHalfPi);
 
@@ -475,8 +488,8 @@ void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer,
         const float pl = dl * dryGain + wetL * wetGain;
         const float pr = dr * dryGain + wetR * wetGain;
 
-        dryL[i] = pl + (dl - pl) * b;
-        dryR[i] = pr + (dr - pr) * b;
+        dryL[i] = dl + (pl - dl) * active;
+        dryR[i] = dr + (pr - dr) * active;
     }
 }
 
@@ -662,9 +675,10 @@ void BackVerbAudioProcessor::setTrim (float start, float end) noexcept
 }
 
 //------------------------------------------------------------------------------
-// Render offline v3.0:
-// Reverb (DECAY) -> [Inversión (REVERSE) | Repeticiones (STUTTER)] -> SWELL -> TREMOLO -> Filtro (FILTER) -> Ganancia (MIX)
-bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out) const
+// Render offline v3.1:
+// Si applyEffects == false (effectOn OFF): devuelve el fragmento original 100% limpio para audición de corte.
+// Si applyEffects == true: Reverb (DECAY) -> [REVERSE | STUTTER] -> SWELL -> TREMOLO -> FILTER -> MIX
+bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out, bool applyEffects) const
 {
     if (! hasSample())
         return false;
@@ -677,6 +691,14 @@ bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out
     if (segLen < kMinSampleSamples)
         return false;
 
+    if (! applyEffects)
+    {
+        out.setSize (2, segLen, false, true, false);
+        for (int ch = 0; ch < 2; ++ch)
+            out.copyFrom (ch, 0, sampleBuffer, ch, start, segLen);
+        return true;
+    }
+
     const float decay          = decayParam->load();
     const float swell          = swellParam->load();
     const float cutoff         = filterParam->load();
@@ -684,8 +706,11 @@ bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out
     const int modeIdx          = juce::jlimit (0, 1, (int) std::lround (modeParam->load()));
     const int stutterRateIdx   = juce::jlimit (0, 2, (int) std::lround (stutterRateParam->load()));
     const int tremoloIdx       = juce::jlimit (0, 3, (int) std::lround (tremoloParam->load()));
+    const bool isTempoSync     = tempoSyncParam->load() > 0.5f;
     const double sr            = currentSampleRate;
-    const double bpm           = juce::jlimit (kMinBpm, kMaxBpm, lastHostBpm.load (std::memory_order_relaxed));
+    const double bpm           = isTempoSync
+        ? juce::jlimit (kMinBpm, kMaxBpm, lastHostBpm.load (std::memory_order_relaxed))
+        : juce::jlimit (40.0, 240.0, (double) manualBpmParam->load());
     const double samplesPerQtr = 60.0 / bpm * sr;
 
     // El fragmento + la cola de la reverb (que al invertir pasa a ser la subida previa al impacto)
@@ -815,8 +840,9 @@ bool BackVerbAudioProcessor::startPreview()
 
     stopPreview();   // el audio deja de leer previewBuffer antes de reescribirlo
 
+    const bool applyEffects = effectOnParam->load() > 0.5f;
     juce::AudioBuffer<float> rendered;
-    if (! renderTrimmedOffline (rendered))
+    if (! renderTrimmedOffline (rendered, applyEffects))
         return false;
 
     const int len = juce::jmin (rendered.getNumSamples(), previewCapacity);
@@ -844,8 +870,9 @@ float BackVerbAudioProcessor::getPreviewProgress() const noexcept
 //------------------------------------------------------------------------------
 juce::File BackVerbAudioProcessor::renderTrimmedToTempFile()
 {
+    const bool applyEffects = effectOnParam->load() > 0.5f;
     juce::AudioBuffer<float> rendered;
-    if (! renderTrimmedOffline (rendered))
+    if (! renderTrimmedOffline (rendered, applyEffects))
         return {};
 
     const auto tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory);
