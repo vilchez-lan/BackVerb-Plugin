@@ -209,7 +209,7 @@ namespace BackVerbUI
         }
 
         //----------------------------------------------------------------------
-        // Perilla rotatoria: arco de progreso neón + cuerpo + borde negro duro + indicador
+        // Perilla rotatoria: arco de progreso neón + cuerpo + borde fino + indicador
         void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                                float sliderPos, float startAngle, float endAngle,
                                juce::Slider& slider) override
@@ -244,10 +244,10 @@ namespace BackVerbUI
                 g.strokePath (value, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             }
 
-            // sombra dura neo-brutalista bajo el cuerpo de la perilla
+            // sombra dura bajo el cuerpo de la perilla
             const float bodyR = arcR - stroke * 1.3f;
             g.setColour (juce::Colours::black);
-            g.fillEllipse (centre.x - bodyR + 2.5f, centre.y - bodyR + 2.5f, bodyR * 2.0f, bodyR * 2.0f);
+            g.fillEllipse (centre.x - bodyR + 2.0f, centre.y - bodyR + 2.0f, bodyR * 2.0f, bodyR * 2.0f);
 
             // cuerpo
             juce::ColourGradient body (theme.panel.brighter (0.15f), centre.x, centre.y - bodyR,
@@ -255,7 +255,7 @@ namespace BackVerbUI
             g.setGradientFill (body);
             g.fillEllipse (centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f, bodyR * 2.0f);
             g.setColour (active ? theme.accent : juce::Colours::black);
-            g.drawEllipse (centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f, bodyR * 2.0f, 1.8f);
+            g.drawEllipse (centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f, bodyR * 2.0f, 1.5f);
 
             // indicador (línea desde el centro hacia el borde)
             const float w = juce::jmax (2.5f, bodyR * 0.11f);
@@ -279,65 +279,158 @@ namespace BackVerbUI
         }
 
         //----------------------------------------------------------------------
-        // Pastillas (TextButton) con estética Neo-Brutalista
+        // Botones de barra de herramientas (4 px, sutiles) y pastillas de cabecera/tiempo (borde fino 1.2 px)
         void drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&,
-                                   bool highlighted, bool /*down*/) override
+                                   bool highlighted, bool down) override
         {
-            const bool compact = button.getProperties().contains ("compact");
-            auto r = button.getLocalBounds().toFloat().reduced (compact ? 1.5f : 2.5f);
-            const float corner = r.getHeight() * 0.45f;
-            const auto onColour = button.getProperties().contains ("record") ? theme.recordColour : theme.accent;
-            const float sh = compact ? 1.5f : 2.5f;
+            const bool isToolbar = button.getProperties().contains ("toolbar");
+            const bool isCompact = button.getProperties().contains ("compact");
+            const auto onColour  = button.getProperties().contains ("record") ? theme.recordColour : theme.accent;
 
-            // sombra dura desplazada
-            g.setColour (juce::Colours::black);
+            if (isToolbar)
+            {
+                auto r = button.getLocalBounds().toFloat().reduced (0.8f);
+                const float corner = 4.0f;
+                const bool on = button.getToggleState();
+
+                if (on)
+                {
+                    g.setColour (onColour.withAlpha (0.90f));
+                    g.fillRoundedRectangle (r, corner);
+                    g.setColour (onColour);
+                    g.drawRoundedRectangle (r.reduced (0.4f), corner, 1.2f);
+                }
+                else
+                {
+                    const auto baseFill = theme.raised.withAlpha (0.82f);
+                    g.setColour (down ? baseFill.brighter (0.20f)
+                                      : (highlighted ? baseFill.brighter (0.14f) : baseFill));
+                    g.fillRoundedRectangle (r, corner);
+
+                    g.setColour (highlighted ? theme.accent.withAlpha (0.85f) : theme.border.brighter (0.18f));
+                    g.drawRoundedRectangle (r.reduced (0.4f), corner, 1.2f);
+                }
+                return;
+            }
+
+            auto r = button.getLocalBounds().toFloat().reduced (isCompact ? 1.0f : 1.5f);
+            const float corner = isCompact ? 5.0f : r.getHeight() * 0.44f;
+            const float sh = isCompact ? 1.2f : 1.8f;
+
+            // sombra sutil desplazada
+            g.setColour (juce::Colours::black.withAlpha (0.85f));
             g.fillRoundedRectangle (r.translated (sh, sh), corner);
 
             if (button.getToggleState())
             {
-                g.setColour (onColour);
+                g.setColour (down ? onColour.darker (0.08f) : onColour);
                 g.fillRoundedRectangle (r, corner);
-                g.setColour (juce::Colours::black);
-                g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.8f);
+                g.setColour (highlighted ? juce::Colours::white.withAlpha (0.65f) : juce::Colours::black);
+                g.drawRoundedRectangle (r.reduced (0.4f), corner, 1.2f);
             }
             else
             {
-                g.setColour (highlighted ? theme.raised.brighter (0.12f) : theme.raised);
+                g.setColour (down ? theme.raised.brighter (0.18f)
+                                  : (highlighted ? theme.raised.brighter (0.12f) : theme.raised.withAlpha (0.92f)));
                 g.fillRoundedRectangle (r, corner);
-                g.setColour (highlighted ? theme.accent : juce::Colours::black);
-                g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.6f);
+                g.setColour (highlighted ? theme.accent.withAlpha (0.85f) : juce::Colours::black.withAlpha (0.85f));
+                g.drawRoundedRectangle (r.reduced (0.4f), corner, 1.2f);
             }
         }
 
-        void drawButtonText (juce::Graphics& g, juce::TextButton& button, bool, bool) override
+        void drawButtonText (juce::Graphics& g, juce::TextButton& button, bool highlighted, bool) override
         {
-            const bool compact = button.getProperties().contains ("compact");
-            const auto onColour = button.getProperties().contains ("record") ? theme.recordColour : theme.accent;
+            const bool isToolbar = button.getProperties().contains ("toolbar");
+            const bool isCompact = button.getProperties().contains ("compact");
+            const auto onColour  = button.getProperties().contains ("record") ? theme.recordColour : theme.accent;
+            const bool on        = button.getToggleState();
 
-            g.setFont (Fonts::ui ((float) button.getHeight() * (compact ? 0.50f : 0.40f), true));
-            g.setColour (button.getToggleState() ? Theme::contrastOn (onColour, theme.background, theme.text)
-                                                 : theme.text);
+            const auto textCol = on ? Theme::contrastOn (onColour, theme.background, theme.text)
+                                    : (highlighted ? theme.text.brighter (0.15f) : theme.text);
+
+            if (isToolbar)
+            {
+                const float h = (float) button.getHeight();
+                const float sc = h / 21.0f;
+                const auto font = Fonts::ui (10.5f * sc, true).withExtraKerningFactor (0.06f);
+                g.setFont (font);
+
+                auto bounds = button.getLocalBounds().toFloat();
+
+                // Iconos vectoriales finos para REC y PLAY/STOP
+                if (button.getProperties().contains ("record"))
+                {
+                    const float dotD = 5.5f * sc;
+                    const float cx = bounds.getX() + 9.0f * sc;
+                    const float cy = bounds.getCentreY();
+                    g.setColour (on ? textCol : theme.recordColour);
+                    g.fillEllipse (cx - dotD * 0.5f, cy - dotD * 0.5f, dotD, dotD);
+
+                    g.setColour (textCol);
+                    g.drawFittedText (button.getButtonText(),
+                                      bounds.withTrimmedLeft (11.0f * sc).toNearestInt(),
+                                      juce::Justification::centred, 1);
+                    return;
+                }
+
+                if (button.getProperties().contains ("playIcon"))
+                {
+                    const float cy = bounds.getCentreY();
+                    const float ix = bounds.getX() + 7.5f * sc;
+                    const float s = 3.0f * sc;
+
+                    g.setColour (on ? textCol : theme.accent);
+                    if (on)
+                    {
+                        g.fillRoundedRectangle (ix - s * 0.8f, cy - s * 0.8f, s * 1.6f, s * 1.6f, 1.0f);
+                    }
+                    else
+                    {
+                        juce::Path tri;
+                        tri.startNewSubPath (ix - s * 0.6f, cy - s);
+                        tri.lineTo (ix + s * 1.1f, cy);
+                        tri.lineTo (ix - s * 0.6f, cy + s);
+                        tri.closeSubPath();
+                        g.fillPath (tri);
+                    }
+
+                    g.setColour (textCol);
+                    g.drawFittedText (button.getButtonText(),
+                                      bounds.withTrimmedLeft (10.5f * sc).toNearestInt(),
+                                      juce::Justification::centred, 1);
+                    return;
+                }
+
+                g.setColour (textCol);
+                g.drawFittedText (button.getButtonText(), button.getLocalBounds(), juce::Justification::centred, 1);
+                return;
+            }
+
+            const float fontH = isCompact ? ((float) button.getHeight() * 0.40f)
+                                          : ((float) button.getHeight() * 0.42f);
+            g.setFont (Fonts::ui (fontH, true).withExtraKerningFactor (0.06f));
+            g.setColour (textCol);
             g.drawFittedText (button.getButtonText(), button.getLocalBounds(), juce::Justification::centred, 1);
         }
 
         //----------------------------------------------------------------------
-        // Bypass: pastilla con LED ámbar cuando está activo + sombra dura
+        // Bypass: pastilla fina con LED ámbar cuando está activo y borde 1.2 px
         void drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
                                bool highlighted, bool /*down*/) override
         {
-            auto r = button.getLocalBounds().toFloat().reduced (1.5f);
+            auto r = button.getLocalBounds().toFloat().reduced (1.0f);
             const float h = r.getHeight();
             const bool bypassed = button.getToggleState();
 
-            g.setColour (juce::Colours::black);
-            g.fillRoundedRectangle (r.translated (2.0f, 2.0f), h * 0.5f);
+            g.setColour (juce::Colours::black.withAlpha (0.85f));
+            g.fillRoundedRectangle (r.translated (1.5f, 1.5f), h * 0.5f);
 
-            g.setColour (highlighted ? theme.raised.brighter (0.12f) : theme.raised);
+            g.setColour (highlighted ? theme.raised.brighter (0.12f) : theme.raised.withAlpha (0.92f));
             g.fillRoundedRectangle (r, h * 0.5f);
-            g.setColour (bypassed ? theme.bypassLed : (highlighted ? theme.accent : juce::Colours::black));
-            g.drawRoundedRectangle (r.reduced (0.5f), h * 0.5f, 1.8f);
+            g.setColour (bypassed ? theme.bypassLed : (highlighted ? theme.accent.withAlpha (0.85f) : juce::Colours::black));
+            g.drawRoundedRectangle (r.reduced (0.4f), h * 0.5f, 1.2f);
 
-            auto led = juce::Rectangle<float> (h * 0.28f, h * 0.28f)
+            auto led = juce::Rectangle<float> (h * 0.27f, h * 0.27f)
                            .withCentre ({ r.getX() + h * 0.48f, r.getCentreY() });
             if (bypassed)
             {
@@ -351,27 +444,27 @@ namespace BackVerbUI
             }
             g.fillEllipse (led);
 
-            g.setColour (bypassed ? theme.text : theme.textDim);
-            g.setFont (Fonts::mono (h * 0.38f, true));
-            g.drawText (button.getButtonText(), r.withTrimmedLeft (h * 0.80f), juce::Justification::centred, false);
+            g.setColour (bypassed ? theme.text : (highlighted ? theme.text : theme.textDim));
+            g.setFont (Fonts::mono (h * 0.39f, true));
+            g.drawText (button.getButtonText(), r.withTrimmedLeft (h * 0.78f), juce::Justification::centred, false);
         }
 
         //----------------------------------------------------------------------
-        // ComboBox de presets
+        // ComboBox de presets refinado con borde 1.2 px
         void drawComboBox (juce::Graphics& g, int width, int height, bool isButtonDown,
                            int, int, int, int, juce::ComboBox& box) override
         {
-            auto r = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (1.5f);
-            const float corner = (float) height * 0.28f;
+            auto r = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (1.0f);
+            const float corner = 5.0f;
             const bool lit = isButtonDown || box.isMouseOver (true) || box.hasKeyboardFocus (true);
 
-            g.setColour (juce::Colours::black);
-            g.fillRoundedRectangle (r.translated (2.0f, 2.0f), corner);
+            g.setColour (juce::Colours::black.withAlpha (0.85f));
+            g.fillRoundedRectangle (r.translated (1.5f, 1.5f), corner);
 
-            g.setColour (theme.raised);
+            g.setColour (lit ? theme.raised.brighter (0.10f) : theme.raised.withAlpha (0.92f));
             g.fillRoundedRectangle (r, corner);
-            g.setColour (lit ? theme.accent : juce::Colours::black);
-            g.drawRoundedRectangle (r, corner, 1.8f);
+            g.setColour (lit ? theme.accent.withAlpha (0.85f) : juce::Colours::black);
+            g.drawRoundedRectangle (r, corner, 1.2f);
 
             const float cx = (float) width - (float) height * 0.55f;
             const float cy = (float) height * 0.5f;
@@ -381,7 +474,7 @@ namespace BackVerbUI
             arrow.lineTo (cx, cy + a * 0.8f);
             arrow.lineTo (cx + a * 1.4f, cy - a * 0.6f);
             g.setColour (theme.accent);
-            g.strokePath (arrow, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath (arrow, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
         juce::Font getComboBoxFont (juce::ComboBox& box) override
@@ -400,7 +493,7 @@ namespace BackVerbUI
 
         juce::Font getPopupMenuFont() override
         {
-            return Fonts::ui (15.0f, false);
+            return Fonts::ui (14.5f, false);
         }
 
         //----------------------------------------------------------------------
@@ -421,7 +514,7 @@ namespace BackVerbUI
             g.setColour (theme.panel);
             g.fillPath (path);
             g.setColour (juce::Colours::black);
-            g.strokePath (path, juce::PathStrokeType (2.0f));
+            g.strokePath (path, juce::PathStrokeType (1.5f));
         }
 
     private:

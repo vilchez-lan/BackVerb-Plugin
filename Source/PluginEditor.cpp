@@ -3,7 +3,7 @@
 using namespace BackVerbUI;
 
 //==============================================================================
-// ReverseEnvelopeDisplay (v3.0 + Zoom/Pan/Precisión de corte)
+// ReverseEnvelopeDisplay (v3.0 + Auto-Zoom tras recorte / Zoom / Pan)
 //==============================================================================
 void ReverseEnvelopeDisplay::setSyncIndex (int newIndex)
 {
@@ -157,7 +157,7 @@ void ReverseEnvelopeDisplay::paintEmptyGrid (juce::Graphics& g)
 }
 
 //==============================================================================
-// ReverseEnvelopeDisplay - modo muestra, zoom horizontal, pan y marcadores
+// ReverseEnvelopeDisplay - modo muestra, auto-zoom, zoom por cursor, pan y marcadores
 //==============================================================================
 void ReverseEnvelopeDisplay::setPeaks (std::vector<float> mins, std::vector<float> maxs)
 {
@@ -170,10 +170,13 @@ void ReverseEnvelopeDisplay::setPeaks (std::vector<float> mins, std::vector<floa
         peakMax.clear();
     }
 
-    zoomFactor = 1.0f;
     viewStartNorm = 0.0f;
+    viewEndNorm   = 1.0f;
     hoveredZoomBtn = 0;
     repaint();
+
+    if (onViewChanged)
+        onViewChanged();
 }
 
 void ReverseEnvelopeDisplay::clearPeaks()
@@ -182,17 +185,48 @@ void ReverseEnvelopeDisplay::clearPeaks()
     peakMax.clear();
     activeDrag = Drag::none;
     playhead = -1.0f;
-    zoomFactor = 1.0f;
     viewStartNorm = 0.0f;
+    viewEndNorm   = 1.0f;
     hoveredZoomBtn = 0;
     repaint();
+
+    if (onViewChanged)
+        onViewChanged();
 }
 
 void ReverseEnvelopeDisplay::resetZoom()
 {
-    zoomFactor = 1.0f;
     viewStartNorm = 0.0f;
+    viewEndNorm   = 1.0f;
     repaint();
+
+    if (onViewChanged)
+        onViewChanged();
+}
+
+void ReverseEnvelopeDisplay::autoFitSelection()
+{
+    const float selSpan = juce::jmax (0.005f, trimEnd - trimStart);
+    const float margin  = selSpan * 0.08f;   // 8% de margen visual a izquierda y derecha
+
+    float newStart = juce::jlimit (0.0f, 1.0f - 0.01f, trimStart - margin);
+    float newEnd   = juce::jlimit (newStart + 0.01f, 1.0f, trimEnd + margin);
+
+    // Límite máximo de zoom (32x) para evitar recortes microscópicos ilegibles
+    constexpr float minSpan = 1.0f / 32.0f;
+    if (newEnd - newStart < minSpan)
+    {
+        const float mid = 0.5f * (newStart + newEnd);
+        newStart = juce::jlimit (0.0f, 1.0f - minSpan, mid - minSpan * 0.5f);
+        newEnd   = newStart + minSpan;
+    }
+
+    viewStartNorm = newStart;
+    viewEndNorm   = newEnd;
+    repaint();
+
+    if (onViewChanged)
+        onViewChanged();
 }
 
 void ReverseEnvelopeDisplay::setTrim (float start, float end)
@@ -254,17 +288,20 @@ void ReverseEnvelopeDisplay::setZoomAround (float newZoom, float anchorNorm)
     const float oldSpan = viewSpan();
     const float anchorFrac = juce::jlimit (0.0f, 1.0f, (anchorNorm - viewStartNorm) / oldSpan);
 
-    zoomFactor = newZoom;
-    const float newSpan = viewSpan();
+    const float newSpan = 1.0f / newZoom;
     viewStartNorm = juce::jlimit (0.0f, juce::jmax (0.0f, 1.0f - newSpan), anchorNorm - anchorFrac * newSpan);
+    viewEndNorm   = juce::jmin (1.0f, viewStartNorm + newSpan);
     repaint();
+
+    if (onViewChanged)
+        onViewChanged();
 }
 
 juce::Rectangle<float> ReverseEnvelopeDisplay::getPlusButtonRect() const noexcept
 {
     const float sc = (float) getHeight() / 128.0f;
     const float btnSize = 18.0f * sc;
-    const float bottomOffset = (zoomFactor > 1.001f ? 10.0f : 5.0f) * sc;
+    const float bottomOffset = (isZoomed() ? 10.0f : 5.0f) * sc;
     return { (float) getWidth() - 6.0f * sc - btnSize,
              (float) getHeight() - bottomOffset - btnSize,
              btnSize,
@@ -285,7 +322,7 @@ juce::Rectangle<float> ReverseEnvelopeDisplay::getMinusButtonRect() const noexce
 juce::Rectangle<float> ReverseEnvelopeDisplay::getScrollbarTrackRect() const noexcept
 {
     const float sc = (float) getHeight() / 128.0f;
-    const float h = 6.0f * sc;
+    const float h = 5.5f * sc;
     const float pad = 4.0f * sc;
     return { pad, (float) getHeight() - h - 1.5f * sc, juce::jmax (10.0f, (float) getWidth() - pad * 2.0f), h };
 }
@@ -297,7 +334,7 @@ juce::Rectangle<float> ReverseEnvelopeDisplay::getScrollbarThumbRect() const noe
     const float thumbW = juce::jmax (16.0f, track.getWidth() * span);
     const float maxTravel = juce::jmax (0.0f, track.getWidth() - thumbW);
     const float maxStart  = juce::jmax (0.0001f, 1.0f - span);
-    const float tx = track.getX() + (zoomFactor > 1.001f ? (viewStartNorm / maxStart) * maxTravel : 0.0f);
+    const float tx = track.getX() + (isZoomed() ? (viewStartNorm / maxStart) * maxTravel : 0.0f);
     return { tx, track.getY(), thumbW, track.getHeight() };
 }
 
@@ -345,7 +382,7 @@ void ReverseEnvelopeDisplay::mouseMove (const juce::MouseEvent& e)
         repaint();
     }
 
-    if (newHover != 0 || (zoomFactor > 1.001f && getScrollbarTrackRect().contains (e.position)))
+    if (newHover != 0 || (isZoomed() && getScrollbarTrackRect().contains (e.position)))
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
         return;
@@ -366,20 +403,20 @@ void ReverseEnvelopeDisplay::mouseDown (const juce::MouseEvent& e)
     // 1) Botones '+' y '-' de zoom en esquina inferior derecha
     if (getPlusButtonRect().contains (e.position))
     {
-        setZoomAround (zoomFactor * 1.5f, viewStartNorm + viewSpan() * 0.5f);
+        setZoomAround (currentZoom() * 1.5f, viewStartNorm + viewSpan() * 0.5f);
         activeDrag = Drag::none;
         return;
     }
 
     if (getMinusButtonRect().contains (e.position))
     {
-        setZoomAround (zoomFactor / 1.5f, viewStartNorm + viewSpan() * 0.5f);
+        setZoomAround (currentZoom() / 1.5f, viewStartNorm + viewSpan() * 0.5f);
         activeDrag = Drag::none;
         return;
     }
 
     // 2) Barra de desplazamiento horizontal inferior cuando hay zoom activo
-    if (zoomFactor > 1.001f && getScrollbarTrackRect().contains (e.position))
+    if (isZoomed() && getScrollbarTrackRect().contains (e.position))
     {
         activeDrag = Drag::scrollbar;
         const auto track = getScrollbarTrackRect();
@@ -392,16 +429,18 @@ void ReverseEnvelopeDisplay::mouseDown (const juce::MouseEvent& e)
         else
         {
             scrollbarGrabOffset = thumb.getWidth() * 0.5f;
+            const float span = viewSpan();
             const float maxTravel = juce::jmax (1.0f, track.getWidth() - thumb.getWidth());
             const float frac = juce::jlimit (0.0f, 1.0f, (e.position.x - scrollbarGrabOffset - track.getX()) / maxTravel);
-            viewStartNorm = frac * juce::jmax (0.0f, 1.0f - viewSpan());
+            viewStartNorm = frac * juce::jmax (0.0f, 1.0f - span);
+            viewEndNorm   = juce::jmin (1.0f, viewStartNorm + span);
             repaint();
         }
         return;
     }
 
     // 3) Pan con botón central o derecho cuando hay zoom activo
-    if (zoomFactor > 1.001f && (e.mods.isMiddleButtonDown() || e.mods.isRightButtonDown()))
+    if (isZoomed() && (e.mods.isMiddleButtonDown() || e.mods.isRightButtonDown()))
     {
         activeDrag = Drag::pan;
         panStartX = e.position.x;
@@ -410,7 +449,7 @@ void ReverseEnvelopeDisplay::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 4) Marcadores de recorte Start / End
+    // 4) Marcadores de recorte Start / End (la vista permanece estable durante el arrastre)
     activeDrag = pickMarker (e.position.x);
     if (activeDrag == Drag::start || activeDrag == Drag::end)
         repaint();
@@ -424,8 +463,10 @@ void ReverseEnvelopeDisplay::mouseDrag (const juce::MouseEvent& e)
     if (activeDrag == Drag::pan)
     {
         const float w = (float) juce::jmax (1, getWidth());
-        const float dxNorm = ((e.position.x - panStartX) / w) * viewSpan();
-        viewStartNorm = juce::jlimit (0.0f, juce::jmax (0.0f, 1.0f - viewSpan()), panStartView - dxNorm);
+        const float span = viewSpan();
+        const float dxNorm = ((e.position.x - panStartX) / w) * span;
+        viewStartNorm = juce::jlimit (0.0f, juce::jmax (0.0f, 1.0f - span), panStartView - dxNorm);
+        viewEndNorm   = juce::jmin (1.0f, viewStartNorm + span);
         repaint();
         return;
     }
@@ -434,9 +475,11 @@ void ReverseEnvelopeDisplay::mouseDrag (const juce::MouseEvent& e)
     {
         const auto track = getScrollbarTrackRect();
         const auto thumb = getScrollbarThumbRect();
+        const float span = viewSpan();
         const float maxTravel = juce::jmax (1.0f, track.getWidth() - thumb.getWidth());
         const float frac = juce::jlimit (0.0f, 1.0f, (e.position.x - scrollbarGrabOffset - track.getX()) / maxTravel);
-        viewStartNorm = frac * juce::jmax (0.0f, 1.0f - viewSpan());
+        viewStartNorm = frac * juce::jmax (0.0f, 1.0f - span);
+        viewEndNorm   = juce::jmin (1.0f, viewStartNorm + span);
         repaint();
         return;
     }
@@ -468,6 +511,10 @@ void ReverseEnvelopeDisplay::mouseUp (const juce::MouseEvent&)
     {
         if (onTrimChanged)
             onTrimChanged (trimStart, trimEnd);
+
+        // Auto-Zoom automático tras soltar Start o End: encuadra la selección + 8% margen
+        autoFitSelection();
+
         if (onTrimReleased)
             onTrimReleased();
     }
@@ -493,14 +540,14 @@ void ReverseEnvelopeDisplay::mouseWheelMove (const juce::MouseEvent& e, const ju
     {
         const float anchor = xToNorm (e.position.x);
         const float factor = std::pow (2.0f, wheel.deltaY * 2.5f);
-        setZoomAround (zoomFactor * factor, anchor);
+        setZoomAround (currentZoom() * factor, anchor);
     }
 
-    if (std::abs (wheel.deltaX) > 0.0001f && zoomFactor > 1.001f)
+    if (std::abs (wheel.deltaX) > 0.0001f && isZoomed())
     {
-        viewStartNorm = juce::jlimit (0.0f,
-                                      juce::jmax (0.0f, 1.0f - viewSpan()),
-                                      viewStartNorm - wheel.deltaX * viewSpan() * 0.6f);
+        const float span = viewSpan();
+        viewStartNorm = juce::jlimit (0.0f, juce::jmax (0.0f, 1.0f - span), viewStartNorm - wheel.deltaX * span * 0.6f);
+        viewEndNorm   = juce::jmin (1.0f, viewStartNorm + span);
         repaint();
     }
 }
@@ -537,9 +584,9 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
     for (float gy = b.getY() + gridStep; gy < b.getBottom(); gy += gridStep)
         g.drawHorizontalLine (juce::roundToInt (gy), b.getX(), b.getRight());
 
-    // área de onda (la franja superior queda libre para los botones, inferior para scrollbar)
+    // área de onda (franja superior libre para barra compacta, inferior para scrollbar)
     const float topPad = 30.0f * sc;
-    const float bottomPad = (zoomFactor > 1.001f ? 14.0f : 12.0f) * sc;
+    const float bottomPad = (isZoomed() ? 14.0f : 12.0f) * sc;
     const float areaH = b.getHeight() - topPad - bottomPad;
     const float midY = b.getY() + topPad + areaH * 0.5f;
     const float halfH = areaH * 0.5f;
@@ -572,7 +619,7 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         const int w = (int) std::ceil (b.getWidth());
         const float span = viewSpan();
 
-        // ---- 1) Onda original tenue (alpha 0.25) mapeada a la ventana de zoom actual
+        // ---- 1) Onda original tenue (alpha 0.25) mapeada a la ventana visible
         g.setColour (th.text.withAlpha (0.25f));
         for (int x = 0; x < w; ++x)
         {
@@ -660,22 +707,19 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         const float triW = 9.0f * sc;
         const float triH = 9.0f * sc;
         const float triTop = b.getY() + topPad - 4.0f * sc;
-        const float handleBottomPad = (zoomFactor > 1.001f ? 9.5f : 3.0f) * sc;
+        const float handleBottomPad = (isZoomed() ? 9.5f : 3.0f) * sc;
 
         auto drawMarker = [&] (float xPos, bool isStart, bool isActive)
         {
             if (xPos < b.getX() - 12.0f || xPos > b.getRight() + 12.0f)
                 return;
 
-            // Halo suave detrás de la línea para visibilidad máxima
             g.setColour (th.accent.withAlpha (isActive ? 0.45f : 0.22f));
             g.drawLine (xPos, b.getY() + topPad * 0.70f, xPos, b.getBottom(), 4.5f * sc);
 
-            // Línea principal brillante
             g.setColour (isActive ? juce::Colours::white : th.accent);
-            g.drawLine (xPos, b.getY() + topPad * 0.70f, xPos, b.getBottom(), 2.2f * sc);
+            g.drawLine (xPos, b.getY() + topPad * 0.70f, xPos, b.getBottom(), 2.0f * sc);
 
-            // Triángulo superior tipo bandera (Start apunta a la derecha, End a la izquierda)
             juce::Path flag;
             if (isStart)
             {
@@ -694,9 +738,8 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
             g.setColour (isActive ? juce::Colours::white : th.accent);
             g.fillPath (flag);
             g.setColour (juce::Colours::black);
-            g.strokePath (flag, juce::PathStrokeType (1.2f * sc));
+            g.strokePath (flag, juce::PathStrokeType (1.1f * sc));
 
-            // Asa de agarre inferior
             const juce::Rectangle<float> handle (xPos - handleW * 0.5f,
                                                  b.getBottom() - handleH - handleBottomPad,
                                                  handleW,
@@ -727,37 +770,38 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         }
 
         // ---- etiqueta flotante con tiempo exacto mientras se arrastra Start o End
+        auto formatExact = [] (double sec) -> juce::String
+        {
+            return sec < 0.1 ? juce::String (juce::roundToInt (sec * 1000.0)) + " ms"
+                             : juce::String (sec, 2) + " s";
+        };
+
+        const double selSec = sampleSeconds * (double) (trimEnd - trimStart);
+
         if (activeDrag == Drag::start || activeDrag == Drag::end)
         {
-            auto formatExact = [] (double sec) -> juce::String
-            {
-                return sec < 0.1 ? juce::String (juce::roundToInt (sec * 1000.0)) + " ms"
-                                 : juce::String (sec, 2) + " s";
-            };
-
             const bool isStart = (activeDrag == Drag::start);
             const double markerSec = sampleSeconds * (double) (isStart ? trimStart : trimEnd);
-            const double selSec    = sampleSeconds * (double) (trimEnd - trimStart);
             const juce::String badgeText = (isStart ? "START " : "END ")
                                          + formatExact (markerSec)
-                                         + "  |  SEL "
+                                         + "  |  "
                                          + formatExact (selSec);
 
             const auto font = Fonts::mono (10.5f * sc, true);
-            const float badgeW = juce::jmax (140.0f * sc, font.getStringWidthFloat (badgeText) + 14.0f * sc);
-            const float badgeH = 19.0f * sc;
+            const float badgeW = juce::jmax (132.0f * sc, font.getStringWidthFloat (badgeText) + 14.0f * sc);
+            const float badgeH = 18.0f * sc;
             const float anchorX = isStart ? xs : xe;
             float bx = isStart ? (anchorX + 10.0f * sc) : (anchorX - badgeW - 10.0f * sc);
             bx = juce::jlimit (b.getX() + 6.0f * sc, b.getRight() - badgeW - 6.0f * sc, bx);
             const float by = b.getY() + topPad + 4.0f * sc;
 
             const juce::Rectangle<float> badgeR (bx, by, badgeW, badgeH);
-            g.setColour (juce::Colours::black);
-            g.fillRoundedRectangle (badgeR.translated (2.0f, 2.0f), 4.0f * sc);
+            g.setColour (juce::Colours::black.withAlpha (0.85f));
+            g.fillRoundedRectangle (badgeR.translated (1.5f, 1.5f), 4.0f * sc);
             g.setColour (th.panel.withAlpha (0.94f));
             g.fillRoundedRectangle (badgeR, 4.0f * sc);
             g.setColour (th.accent);
-            g.drawRoundedRectangle (badgeR, 4.0f * sc, 1.4f);
+            g.drawRoundedRectangle (badgeR, 4.0f * sc, 1.2f);
 
             g.setColour (th.text);
             g.setFont (font);
@@ -765,14 +809,14 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         }
 
         // ---- barra de desplazamiento horizontal cuando hay zoom activo
-        if (zoomFactor > 1.001f)
+        if (isZoomed())
         {
             const auto track = getScrollbarTrackRect();
             const auto thumb = getScrollbarThumbRect();
 
             g.setColour (juce::Colours::black.withAlpha (0.75f));
             g.fillRoundedRectangle (track, track.getHeight() * 0.5f);
-            g.setColour (th.accent.withAlpha (activeDrag == Drag::scrollbar ? 0.95f : 0.70f));
+            g.setColour (th.accent.withAlpha (activeDrag == Drag::scrollbar ? 0.95f : 0.72f));
             g.fillRoundedRectangle (thumb, thumb.getHeight() * 0.5f);
         }
 
@@ -781,32 +825,46 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         {
             const bool isHover = (hoveredZoomBtn == hoverId);
             const float c = 4.0f * sc;
-            g.setColour (juce::Colours::black);
-            g.fillRoundedRectangle (r.translated (1.5f, 1.5f), c);
-            g.setColour (isHover ? th.raised.brighter (0.18f) : th.raised.withAlpha (0.90f));
+            g.setColour (isHover ? th.raised.brighter (0.16f) : th.raised.withAlpha (0.85f));
             g.fillRoundedRectangle (r, c);
-            g.setColour (isHover ? th.accent : juce::Colours::black);
-            g.drawRoundedRectangle (r, c, 1.3f);
+            g.setColour (isHover ? th.accent : th.border.brighter (0.18f));
+            g.drawRoundedRectangle (r, c, 1.2f);
 
             g.setColour (isHover ? th.accent : th.text);
-            g.setFont (Fonts::mono (13.0f * sc, true));
+            g.setFont (Fonts::mono (12.5f * sc, true));
             g.drawText (symbol, r.toNearestInt(), juce::Justification::centred, false);
         };
 
         drawZoomBtn (getMinusButtonRect(), "-", -1);
         drawZoomBtn (getPlusButtonRect(),  "+",  1);
 
-        // ---- rótulo superior (incluye factor de zoom si > 1x)
-        juce::String infoText = "SAMPLE  |  " + juce::String (sampleSeconds, 2) + " s  |  SEL "
-                              + juce::String (sampleSeconds * (double) (trimEnd - trimStart), 2) + " s";
-        if (zoomFactor > 1.01f)
-            infoText += "  |  " + juce::String (zoomFactor, 1) + "x";
+        // ---- etiqueta discreta superior (SAMPLE total + zoom si activo)
+        juce::String infoText = "SAMPLE  " + juce::String (sampleSeconds, 2) + " s";
+        if (isZoomed())
+            infoText += "  |  " + juce::String (currentZoom(), 1) + "x";
 
         g.setColour (th.textDim);
         g.setFont (Fonts::mono (10.5f * sc, true));
         g.drawText (infoText,
-                    juce::Rectangle<float> (b.getX() + 10.0f * sc, b.getY() + 6.0f * sc, 310.0f * sc, 14.0f * sc),
+                    juce::Rectangle<float> (b.getX() + 10.0f * sc, b.getY() + 6.0f * sc, 210.0f * sc, 16.0f * sc),
                     juce::Justification::centredLeft, false);
+
+        // ---- etiqueta discreta y limpia con la duración exacta del recorte (esquina inferior izquierda)
+        const juce::String durText = formatExact (selSec);
+        const auto durFont = Fonts::mono (10.5f * sc, true);
+        const float durW = durFont.getStringWidthFloat (durText) + 12.0f * sc;
+        const float durH = 17.0f * sc;
+        const float durY = b.getBottom() - (isZoomed() ? 10.0f : 5.0f) * sc - durH;
+        const juce::Rectangle<float> durRect (b.getX() + 8.0f * sc, durY, durW, durH);
+
+        g.setColour (th.displayBg.withAlpha (0.82f));
+        g.fillRoundedRectangle (durRect, 4.0f * sc);
+        g.setColour (th.border.brighter (0.15f));
+        g.drawRoundedRectangle (durRect, 4.0f * sc, 1.0f);
+
+        g.setColour (th.accent);
+        g.setFont (durFont);
+        g.drawText (durText, durRect.toNearestInt(), juce::Justification::centred, false);
     }
 
     if (fileDragOver)
@@ -1030,7 +1088,7 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
     // ---- visualizador
     addAndMakeVisible (display);
 
-    // ---- barra superior del visualizador: REC / LOAD / PLAY / DRAG WAV
+    // ---- barra superior compacta del visualizador: FULL / REC / LOAD / PLAY / DRAG WAV
     display.onTrimChanged = [this] (float start, float end)
     {
         processorRef.setTrim (start, end);
@@ -1040,14 +1098,25 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
         if (processorRef.isPreviewing())
             processorRef.startPreview();   // re-renderiza de inmediato con el nuevo recorte si PLAY está activo
     };
+    display.onViewChanged = [this]
+    {
+        const bool zoomed = display.hasPeaks() && display.isZoomed() && ! processorRef.isRecording();
+        fullButton.setEnabled (zoomed);
+        fullButton.setAlpha (zoomed ? 1.0f : 0.38f);
+    };
     display.onFileDropped = [this] (const juce::File& file) { loadSampleFile (file); };
 
-    for (auto* b : { &recButton, &loadButton, &playButton })
+    for (auto* b : { &fullButton, &recButton, &loadButton, &playButton })
     {
-        b->getProperties().set ("compact", true);
+        b->getProperties().set ("toolbar", true);
         addAndMakeVisible (*b);
     }
     recButton.getProperties().set ("record", true);
+    playButton.getProperties().set ("playIcon", true);
+
+    fullButton.setEnabled (false);
+    fullButton.setAlpha (0.38f);
+    fullButton.onClick = [this] { display.resetZoom(); };
 
     recButton.onClick  = [this] { toggleRecording(); };
     loadButton.onClick = [this] { launchFileChooser(); };
@@ -1267,12 +1336,12 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
 
     drawBrutalistText (g,
                        "TRANSITION",
-                       juce::Rectangle<float> (30.0f * s, 238.0f * s, 108.0f * s, 28.0f * s),
+                       juce::Rectangle<float> (30.0f * s, 238.0f * s, 108.0f * s, 25.0f * s),
                        labelFont, labelCol, juce::Justification::centredLeft, hasBg, s);
 
     drawBrutalistText (g,
                        "TREMOLO",
-                       juce::Rectangle<float> (30.0f * s, 276.0f * s, 108.0f * s, 28.0f * s),
+                       juce::Rectangle<float> (30.0f * s, 276.0f * s, 108.0f * s, 25.0f * s),
                        labelFont, labelCol, juce::Justification::centredLeft, hasBg, s);
 }
 
@@ -1292,32 +1361,33 @@ void BackVerbAudioProcessorEditor::resized()
     knobPanel    = R (16.0f, 324.0f, 668.0f, 142.0f);
 
     // cabecera: logo/título | REVERSE/STUTTER + 1/8..1/32 | presets | paleta | bypass
-    modeReverseBtn.setBounds (R (168.0f, 26.0f, 64.0f, 28.0f).toNearestInt());
-    modeStutterBtn.setBounds (R (234.0f, 26.0f, 64.0f, 28.0f).toNearestInt());
+    modeReverseBtn.setBounds (R (168.0f, 27.0f, 62.0f, 26.0f).toNearestInt());
+    modeStutterBtn.setBounds (R (232.0f, 27.0f, 62.0f, 26.0f).toNearestInt());
 
     for (size_t i = 0; i < stutterButtons.size(); ++i)
-        stutterButtons[i].setBounds (R (304.0f + (float) i * 34.0f, 26.0f, 32.0f, 28.0f).toNearestInt());
+        stutterButtons[i].setBounds (R (300.0f + (float) i * 34.0f, 27.0f, 32.0f, 26.0f).toNearestInt());
 
-    presetBox.setBounds     (R (412.0f, 26.0f, 130.0f, 28.0f).toNearestInt());
-    paletteButton.setBounds (R (548.0f, 26.0f,  28.0f, 28.0f).toNearestInt());
-    bypassButton.setBounds  (R (582.0f, 26.0f,  92.0f, 28.0f).toNearestInt());
+    presetBox.setBounds     (R (408.0f, 27.0f, 134.0f, 26.0f).toNearestInt());
+    paletteButton.setBounds (R (548.0f, 27.0f,  26.0f, 26.0f).toNearestInt());
+    bypassButton.setBounds  (R (580.0f, 27.0f,  92.0f, 26.0f).toNearestInt());
 
-    // barra de sample (dentro de la franja superior del visualizador)
-    recButton.setBounds  (R (450.0f, 90.0f, 40.0f, 20.0f).toNearestInt());
-    loadButton.setBounds (R (496.0f, 90.0f, 44.0f, 20.0f).toNearestInt());
-    playButton.setBounds (R (546.0f, 90.0f, 44.0f, 20.0f).toNearestInt());
-    dragButton.setBounds (R (596.0f, 90.0f, 72.0f, 20.0f).toNearestInt());
+    // barra de herramientas compacta del visualizador (21 px alto): FULL | REC | LOAD | PLAY | DRAG WAV
+    fullButton.setBounds (R (412.0f, 89.0f, 40.0f, 21.0f).toNearestInt());
+    recButton.setBounds  (R (456.0f, 89.0f, 44.0f, 21.0f).toNearestInt());
+    loadButton.setBounds (R (504.0f, 89.0f, 44.0f, 21.0f).toNearestInt());
+    playButton.setBounds (R (552.0f, 89.0f, 48.0f, 21.0f).toNearestInt());
+    dragButton.setBounds (R (604.0f, 89.0f, 68.0f, 21.0f).toNearestInt());
 
     // visualizador (128 px de alto en escala 1:1)
     display.setBounds (R (24.0f, 84.0f, 652.0f, 128.0f).toNearestInt());
 
     // fila 1: pastillas de duración TRANSITION
     for (size_t i = 0; i < syncButtons.size(); ++i)
-        syncButtons[i].setBounds (R (144.0f + (float) i * 133.0f, 238.0f, 126.0f, 28.0f).toNearestInt());
+        syncButtons[i].setBounds (R (144.0f + (float) i * 133.0f, 239.0f, 126.0f, 25.0f).toNearestInt());
 
     // fila 2: pastillas de modulación TREMOLO
     for (size_t i = 0; i < tremoloButtons.size(); ++i)
-        tremoloButtons[i].setBounds (R (144.0f + (float) i * 133.0f, 276.0f, 126.0f, 28.0f).toNearestInt());
+        tremoloButtons[i].setBounds (R (144.0f + (float) i * 133.0f, 276.0f, 126.0f, 25.0f).toNearestInt());
 
     // fila de perillas
     KnobComponent* knobs[4] = { &decayKnob, &swellKnob, &filterKnob, &mixKnob };
@@ -1326,22 +1396,23 @@ void BackVerbAudioProcessorEditor::resized()
 }
 
 //==============================================================================
-// PaletteButton: ícono de paleta de pintura dibujado en vectores
+// PaletteButton: ícono vectorial limpio de paleta con borde fino de 1.2 px
 //==============================================================================
 void PaletteButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
 {
     const auto& th = themeOf (*this);
 
-    auto r = getLocalBounds().toFloat().reduced (1.5f);
-    const float corner = r.getHeight() * 0.30f;
+    auto r = getLocalBounds().toFloat().reduced (1.0f);
+    const float corner = 5.0f;
 
-    g.setColour (juce::Colours::black);
-    g.fillRoundedRectangle (r.translated (1.8f, 1.8f), corner);
+    g.setColour (juce::Colours::black.withAlpha (0.85f));
+    g.fillRoundedRectangle (r.translated (1.4f, 1.4f), corner);
 
-    g.setColour (highlighted || down ? th.raised.brighter (0.12f) : th.raised);
+    g.setColour (down ? th.raised.brighter (0.18f)
+                      : (highlighted ? th.raised.brighter (0.12f) : th.raised.withAlpha (0.92f)));
     g.fillRoundedRectangle (r, corner);
-    g.setColour (highlighted || down ? th.accent : juce::Colours::black);
-    g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.6f);
+    g.setColour (highlighted || down ? th.accent.withAlpha (0.85f) : juce::Colours::black);
+    g.drawRoundedRectangle (r.reduced (0.4f), corner, 1.2f);
 
     // cuerpo de la paleta + agujero del pulgar
     const auto icon = r.reduced (r.getHeight() * 0.22f);
@@ -1349,9 +1420,9 @@ void PaletteButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
     const float rad = icon.getWidth() * 0.5f;
 
     g.setColour (th.text);
-    g.drawEllipse (icon, 1.5f);
+    g.drawEllipse (icon, 1.4f);
     g.drawEllipse (juce::Rectangle<float> (rad * 0.50f, rad * 0.50f)
-                       .withCentre ({ c.x + rad * 0.45f, c.y + rad * 0.55f }), 1.3f);
+                       .withCentre ({ c.x + rad * 0.45f, c.y + rad * 0.55f }), 1.2f);
 
     // gotas de color
     const juce::Colour dots[4] = { th.accent, th.text, th.bypassLed, th.textDim };
@@ -1466,7 +1537,6 @@ juce::Colour BackVerbAudioProcessorEditor::extractVibrantColour (const juce::Ima
     const float b = (float) (binB[bestBin] / bestWeight);
     auto col = juce::Colour::fromFloatRGBA (r, g, b, 1.0f);
 
-    // Asegura brillo y saturación vivos para lectura neo-brutalista
     return col.withSaturation (juce::jmax (0.65f, col.getSaturation()))
               .withBrightness (juce::jlimit (0.55f, 0.96f, col.getBrightness()));
 }
@@ -1611,37 +1681,35 @@ void BackVerbAudioProcessorEditor::handleAsyncUpdate()
 }
 
 //==============================================================================
-// DragWavButton
+// DragWavButton: barra compacta de estudio (esquinas 4 px, borde fino 1.2 px, 10.5 px)
 //==============================================================================
 void DragWavButton::paint (juce::Graphics& g)
 {
     const auto& th = themeOf (*this);
 
-    auto r = getLocalBounds().toFloat().reduced (1.5f);
-    const float corner = r.getHeight() * 0.5f;
+    auto r = getLocalBounds().toFloat().reduced (0.8f);
+    const float sc = (float) getHeight() / 21.0f;
+    const float corner = 4.0f;
     const bool active = isEnabled() && (isMouseOver() || dragStarted);
 
-    g.setColour (juce::Colours::black);
-    g.fillRoundedRectangle (r.translated (1.5f, 1.5f), corner);
-
-    g.setColour (active ? th.raised.brighter (0.12f) : th.raised);
+    g.setColour (active ? th.raised.brighter (0.14f) : th.raised.withAlpha (0.82f));
     g.fillRoundedRectangle (r, corner);
-    g.setColour (isEnabled() ? th.accent : juce::Colours::black);
-    g.drawRoundedRectangle (r.reduced (0.5f), corner, active ? 1.8f : 1.4f);
+    g.setColour (isEnabled() ? (active ? th.accent : th.accent.withAlpha (0.75f)) : th.border.brighter (0.15f));
+    g.drawRoundedRectangle (r.reduced (0.4f), corner, 1.2f);
 
-    // asa de arrastre (2 x 3 puntos)
-    const float dotR = r.getHeight() * 0.065f;
-    const float gx = r.getX() + r.getHeight() * 0.55f;
+    // asa de arrastre vectorial (2 x 3 puntos finos)
+    const float dotR = 1.05f * sc;
+    const float gx = r.getX() + 6.5f * sc;
     const float gy = r.getCentreY();
     g.setColour (isEnabled() ? th.accent : th.textDim);
     for (int col = 0; col < 2; ++col)
         for (int row = -1; row <= 1; ++row)
-            g.fillEllipse (gx + (float) col * dotR * 3.0f - dotR,
-                           gy + (float) row * dotR * 3.0f - dotR, dotR * 2.0f, dotR * 2.0f);
+            g.fillEllipse (gx + (float) col * 3.2f * sc - dotR,
+                           gy + (float) row * 3.2f * sc - dotR, dotR * 2.0f, dotR * 2.0f);
 
     g.setColour (th.text);
-    g.setFont (Fonts::ui (r.getHeight() * 0.52f, true));
-    g.drawText ("DRAG WAV", r.withTrimmedLeft (r.getHeight() * 1.2f), juce::Justification::centred, false);
+    g.setFont (Fonts::ui (10.5f * sc, true).withExtraKerningFactor (0.05f));
+    g.drawText ("DRAG WAV", r.withTrimmedLeft (11.5f * sc), juce::Justification::centred, false);
 }
 
 void DragWavButton::mouseDown (const juce::MouseEvent&)
@@ -1665,7 +1733,7 @@ void DragWavButton::mouseDrag (const juce::MouseEvent& e)
 }
 
 //==============================================================================
-// Sample (v2.0 / v3.0): REC, LOAD, PLAY y sincronización de la UI
+// Sample (v2.0 / v3.0): FULL, REC, LOAD, PLAY y sincronización de la UI
 //==============================================================================
 void BackVerbAudioProcessorEditor::refreshSampleDisplay()
 {
@@ -1743,11 +1811,15 @@ void BackVerbAudioProcessorEditor::timerCallback()
     }
     wasRecording = rec;
 
-    const bool hasSample = processorRef.hasSample();
+    const bool hasSample  = processorRef.hasSample();
     const bool previewing = processorRef.isPreviewing();
+    const bool zoomed     = hasSample && ! rec && display.isZoomed();
 
     display.setRecording (rec, processorRef.getRecordedSeconds());
     display.setPlayhead (previewing ? processorRef.getPreviewProgress() : -1.0f);
+
+    fullButton.setEnabled (zoomed);
+    fullButton.setAlpha (zoomed ? 1.0f : 0.38f);
 
     recButton.setToggleState (rec, juce::dontSendNotification);
     playButton.setToggleState (previewing, juce::dontSendNotification);

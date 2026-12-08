@@ -17,7 +17,8 @@
 // - Grabación (REC): pulso rojo y barra de progreso (máx. 30 s)
 // - Muestra cargada: onda original tenue (alpha 0.25) + forma de onda procesada
 //   en vivo según SWELL, DECAY, MODE, TREMOLO y marcadores Start/End
-// - Zoom horizontal centrado en el cursor (1x..32x), pan/scrollbar y lectura exacta de tiempo
+// - Auto-Zoom automático al soltar el recorte (trimStart..trimEnd + 8% margen),
+//   zoom horizontal centrado en el cursor, pan/scrollbar y lectura exacta de tiempo
 // - Hereda de FileDragAndDropTarget (.wav, .aif, .aiff, .mp3, .flac)
 class ReverseEnvelopeDisplay : public juce::Component,
                                public juce::FileDragAndDropTarget
@@ -38,10 +39,14 @@ public:
     void setSampleSeconds (double seconds);
     void setRecording (bool isRecording, double seconds);
     void setPlayhead (float progress);                                  // < 0 = oculto
-    void resetZoom();
+
+    void resetZoom();                                                   // restaura viewStartNorm=0, viewEndNorm=1
+    void autoFitSelection();                                            // encuadra trimStart..trimEnd + 8% margen
+    bool isZoomed() const noexcept { return viewStartNorm > 0.001f || viewEndNorm < 0.999f; }
 
     std::function<void (float, float)> onTrimChanged;                   // (start, end)
     std::function<void()> onTrimReleased;                               // al soltar marcador Start/End
+    std::function<void()> onViewChanged;                                // notifica cambio de zoom/vista
     std::function<void (const juce::File&)> onFileDropped;              // drag & drop desde DAW/Windows
 
     void paint (juce::Graphics& g) override;
@@ -64,7 +69,7 @@ private:
     void paintEmptyGrid (juce::Graphics& g);
     static bool isSupportedAudioFile (const juce::String& path);
 
-    float viewSpan() const noexcept { return 1.0f / zoomFactor; }
+    float viewSpan() const noexcept { return juce::jmax (0.001f, viewEndNorm - viewStartNorm); }
     float normToX (float norm) const noexcept;
     float xToNorm (float x) const noexcept;
     void setZoomAround (float newZoom, float anchorNorm);
@@ -90,9 +95,9 @@ private:
     double recordSeconds = 0.0;
     float playhead = -1.0f;
 
-    // ---- Zoom horizontal & desplazamiento (pan / scrollbar)
-    float zoomFactor = 1.0f;
+    // ---- Ventana visible (Auto-Zoom, zoom por cursor y pan/scrollbar)
     float viewStartNorm = 0.0f;
+    float viewEndNorm   = 1.0f;
     float panStartX = 0.0f;
     float panStartView = 0.0f;
     float scrollbarGrabOffset = 0.0f;
@@ -143,7 +148,7 @@ private:
 };
 
 //==============================================================================
-// "DRAG WAV": al arrastrar, renderiza el recorte y lo entrega al DAW como archivo externo
+// "DRAG WAV": formato compacto tipo barra de estudio; al arrastrar exporta .wav 24-bit al DAW
 class DragWavButton : public juce::Component
 {
 public:
@@ -228,8 +233,9 @@ private:
     juce::ToggleButton bypassButton { "BYPASS" };
     PaletteButton paletteButton;
 
-    // visualizador, barra de sample, sync y tremolo
+    // visualizador, barra de herramientas compacta, sync y tremolo
     ReverseEnvelopeDisplay display;
+    juce::TextButton fullButton { "FULL" };
     juce::TextButton recButton  { "REC" };
     juce::TextButton loadButton { "LOAD" };
     juce::TextButton playButton { "PLAY" };
