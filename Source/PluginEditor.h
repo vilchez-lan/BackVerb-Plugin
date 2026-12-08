@@ -42,7 +42,9 @@ public:
 
     void resetZoom();                                                   // restaura viewStartNorm=0, viewEndNorm=1
     void autoFitSelection();                                            // encuadra trimStart..trimEnd + 8% margen
-    bool isZoomed() const noexcept { return viewStartNorm > 0.001f || viewEndNorm < 0.999f; }
+    bool isZoomed() const noexcept { return viewStartNorm > 0.001f || 
+          float currentZoom() const noexcept { return 1.0f / juce::jmax (0.001f, viewEndNorm - viewStartNorm); }
+  
 
     std::function<void (float, float)> onTrimChanged;                   // (start, end)
     std::function<void()> onTrimReleased;                               // al soltar marcador Start/End
