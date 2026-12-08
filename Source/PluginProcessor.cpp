@@ -995,7 +995,7 @@ bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out
         {
             // Repite exactamente 2, 4 u 8 veces antes de continuar con el audio normal
             const int stutterLen = repeatCount * sliceLen;
-            const int restLen    = juce::max (0, baseLen - sliceLen);
+            const int restLen    = juce::jmax (0, baseLen - sliceLen);
             const int maxOutCap  = previewCapacity > 0 ? previewCapacity
                                                        : (int) std::ceil ((kMaxSampleSeconds + kMaxTailSeconds) * sr);
             totalLen = juce::jmin (maxOutCap, stutterLen + restLen);
