@@ -52,7 +52,7 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     //==========================================================================
-    // v2.0 - Sample, recorte, preescucha y exportación.
+    // v2.0 / v3.0 - Sample, recorte, preescucha y exportación.
     // Estas funciones se llaman SOLO desde el hilo de mensajes; el hilo de audio
     // únicamente toca atómicos y buffers preasignados.
     bool startRecording();
@@ -63,6 +63,7 @@ public:
     bool loadSampleFromFile (const juce::File& file, juce::String& errorMessage);
     bool hasSample() const noexcept { return sampleLength.load() > 0 && ! recordActive.load(); }
     double getSampleSeconds() const noexcept;
+    double getLastHostBpm() const noexcept { return lastHostBpm.load (std::memory_order_relaxed); }
     bool computePeaks (std::vector<float>& mins, std::vector<float>& maxs, int numBins) const;
 
     void setTrim (float start, float end) noexcept;         // normalizado 0..1
@@ -74,7 +75,7 @@ public:
     bool isPreviewing() const noexcept { return previewing.load(); }
     float getPreviewProgress() const noexcept;
 
-    // Reverb -> Inversión -> Curva exponencial (SWELL) -> Filtro (FILTER) -> Ganancia (MIX)
+    // Reverb -> (Reverse | Stutter) -> Swell -> Tremolo -> Filter -> Mix
     juce::File renderTrimmedToTempFile();
 
     //==========================================================================
@@ -92,23 +93,35 @@ private:
 
     HostInfo readHostInfo() const;
     void swapWindow() noexcept;
-    void processChunk (juce::AudioBuffer<float>& buffer, int offset, int numSamples, int windowLen) noexcept;
+    void processChunk (juce::AudioBuffer<float>& buffer,
+                       int offset,
+                       int numSamples,
+                       int windowLen,
+                       int modeIdx,
+                       int stutterSliceLen,
+                       double tremCycleSamples,
+                       double ppqAtBlockStart,
+                       double samplesPerQuarter,
+                       bool hostRunning) noexcept;
     bool renderTrimmedOffline (juce::AudioBuffer<float>& out) const;
 
     // Punteros atómicos a los parámetros (lectura lock-free en el hilo de audio)
-    std::atomic<float>* decayParam  = nullptr;
-    std::atomic<float>* swellParam  = nullptr;
-    std::atomic<float>* filterParam = nullptr;
-    std::atomic<float>* mixParam    = nullptr;
-    std::atomic<float>* syncParam   = nullptr;
-    std::atomic<float>* bypassParam = nullptr;
+    std::atomic<float>* decayParam       = nullptr;
+    std::atomic<float>* swellParam       = nullptr;
+    std::atomic<float>* filterParam      = nullptr;
+    std::atomic<float>* mixParam         = nullptr;
+    std::atomic<float>* syncParam        = nullptr;
+    std::atomic<float>* bypassParam      = nullptr;
+    std::atomic<float>* modeParam        = nullptr;
+    std::atomic<float>* stutterRateParam = nullptr;
+    std::atomic<float>* tremoloParam     = nullptr;
 
     // DSP en tiempo real
     juce::dsp::Reverb reverb;
     juce::dsp::Reverb::Parameters reverbParams;
     juce::dsp::StateVariableTPTFilter<float> filter;
 
-    // Doble buffer estéreo: uno captura (reverb en directo) mientras el otro se reproduce invertido
+    // Doble buffer estéreo: uno captura (reverb en directo) mientras el otro se reproduce (Reverse / Stutter)
     std::array<juce::AudioBuffer<float>, 2> ringBuffers;
     juce::AudioBuffer<float> reverbBuffer;   // scratch para el bloque que pasa por la reverb
 
@@ -124,7 +137,7 @@ private:
     int scratchCapacity  = 0;
 
     int capIdx = 0;          // buffer en captura
-    int playIdx = 1;         // buffer en reproducción inversa
+    int playIdx = 1;         // buffer en reproducción
     int capPos = 0;          // muestras capturadas en la ventana actual
     int capValidFrom = 0;    // primera muestra válida (tras un salto de transporte)
     int playLen = 0;         // longitud de la ventana en reproducción
@@ -135,11 +148,13 @@ private:
     bool hostWasPlaying = false;
     int filterCounter = 0;
     float lastDecay = -1.0f;
+    double freeTremSampleCounter = 0.0;
 
     std::atomic<double> tailSeconds { 0.0 };
+    std::atomic<double> lastHostBpm { 120.0 };
 
     //==========================================================================
-    // v2.0 - Buffers y estado compartido con el hilo de audio
+    // v2.0 / v3.0 - Buffers y estado compartido con el hilo de audio
     juce::AudioFormatManager formatManager;
     juce::AudioBuffer<float> sampleBuffer;     // 2 canales, hasta 30 s (preasignado)
     juce::AudioBuffer<float> previewBuffer;    // render procesado para la preescucha (preasignado)

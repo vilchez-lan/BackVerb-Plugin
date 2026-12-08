@@ -7,21 +7,30 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
-#include "PluginProcessor.h"   // debe exponer: juce::AudioProcessorValueTreeState apvts;
+#include "PluginProcessor.h"
 #include "CustomLookAndFeel.h"
 #include "Parameters.h"
 
 //==============================================================================
-// Visualizador: rejilla sincronizada al compás + onda creciente (modo sintético),
-// o forma de onda real con marcadores de recorte (modo muestra, v2.0)
-class ReverseEnvelopeDisplay : public juce::Component
+// Visualizador v3.0:
+// - Reposo: fondo negro (#0D0D0D) con rejilla cuadriculada limpia y vacía
+// - Grabación (REC): pulso rojo y barra de progreso (máx. 30 s)
+// - Muestra cargada: onda original tenue (alpha 0.25) + forma de onda procesada
+//   en vivo según SWELL, DECAY, MODE, TREMOLO y marcadores Start/End
+// - Hereda de FileDragAndDropTarget (.wav, .aif, .aiff, .mp3, .flac)
+class ReverseEnvelopeDisplay : public juce::Component,
+                               public juce::FileDragAndDropTarget
 {
 public:
-    void setSyncIndex (int newIndex);   // 0 = 1/2, 1 = 1 BAR, 2 = 2 BARS, 3 = 4 BARS
+    void setSyncIndex (int newIndex);       // 0 = 1/2, 1 = 1 BAR, 2 = 2 BARS, 3 = 4 BARS
     void setSwell (float newSwellPercent);
+    void setDecay (float newDecaySeconds);
+    void setMode (int newModeIndex);        // 0 = REVERSE, 1 = STUTTER
+    void setStutterRate (int newRateIndex); // 0 = 1/8, 1 = 1/16, 2 = 1/32
+    void setTremolo (int newTremoloIndex);  // 0 = OFF, 1 = 1/8, 2 = 1/16, 3 = 1/32
 
     // ---- modo muestra
-    void setPeaks (std::vector<float> mins, std::vector<float> maxs);   // vacío = vuelve al modo sintético
+    void setPeaks (std::vector<float> mins, std::vector<float> maxs);
     void clearPeaks();
     bool hasPeaks() const noexcept { return ! peakMax.empty(); }
     void setTrim (float start, float end);                              // normalizado 0..1
@@ -30,6 +39,7 @@ public:
     void setPlayhead (float progress);                                  // < 0 = oculto
 
     std::function<void (float, float)> onTrimChanged;                   // (start, end)
+    std::function<void (const juce::File&)> onFileDropped;              // drag & drop desde DAW/Windows
 
     void paint (juce::Graphics& g) override;
     void mouseMove (const juce::MouseEvent& e) override;
@@ -37,15 +47,26 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp (const juce::MouseEvent& e) override;
 
+    // ---- FileDragAndDropTarget
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray& files, int x, int y) override;
+    void fileDragExit (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+
 private:
     enum class Drag { none, start, end };
 
-    void paintSynthetic (juce::Graphics& g);
+    void paintEmptyGrid (juce::Graphics& g);
+    static bool isSupportedAudioFile (const juce::String& path);
     Drag pickMarker (float x) const;
     float xToNorm (float x) const;
 
     int syncIndex = 1;
     float swell = 60.0f;
+    float decay = 2.0f;
+    int modeIndex = 0;
+    int stutterRateIndex = 1;
+    int tremoloIndex = 0;
 
     std::vector<float> peakMin, peakMax;
     float trimStart = 0.0f, trimEnd = 1.0f;
@@ -54,6 +75,7 @@ private:
     double recordSeconds = 0.0;
     float playhead = -1.0f;
     Drag activeDrag = Drag::none;
+    bool fileDragOver = false;
 };
 
 //==============================================================================
@@ -80,14 +102,14 @@ private:
 };
 
 //==============================================================================
-// Botón con ícono vectorial de paleta de pintura (selector de tema)
+// Botón con ícono vectorial de paleta de pintura (selector de tema y skin)
 class PaletteButton : public juce::Button
 {
 public:
     PaletteButton() : juce::Button ("Theme")
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
-        setTooltip ("Theme");
+        setTooltip ("Theme & Skin");
     }
 
     void paintButton (juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
@@ -135,7 +157,7 @@ public:
 private:
     void applyPreset (int index);
 
-    // ---- temas de color (persisten en apvts.state; no tocan el hilo de audio)
+    // ---- temas de color y fondo personalizado (persisten en apvts.state; solo hilo de mensajes)
     BackVerbUI::Theme computeTheme() const;
     void applyTheme (const BackVerbUI::Theme& newTheme);
     void showThemeMenu();
@@ -143,13 +165,20 @@ private:
     void selectThemePreset (int index);
     void setCustomAccent (juce::Colour newAccent);
 
-    // ---- sample v2.0
+    void launchBackgroundImageChooser();
+    void loadBackgroundImage (const juce::File& file, bool saveToState);
+    void clearBackgroundImage();
+    void applyAutoColorFromImage();
+    static juce::Colour extractVibrantColour (const juce::Image& image);
+
+    // ---- sample v2.0 / v3.0
     void refreshSampleDisplay();
     void toggleRecording();
     void togglePreview();
     void launchFileChooser();
     void loadSampleFile (const juce::File& file);
 
+    void updateModeControlVisuals();
     void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override;
     void valueTreeRedirected (juce::ValueTree&) override;
     void handleAsyncUpdate() override;
@@ -160,16 +189,22 @@ private:
 
     BackVerbUI::CustomLookAndFeel laf;
 
+    // imagen de fondo personalizada (Custom Skin)
+    juce::Image bgImage;
+
     // paneles (se recalculan en resized)
     juce::Rectangle<float> headerPanel, displayPanel, syncPanel, knobPanel;
     float uiScale = 1.0f;
 
     // cabecera
+    juce::TextButton modeReverseBtn { "REVERSE" };
+    juce::TextButton modeStutterBtn { "STUTTER" };
+    std::array<juce::TextButton, 3> stutterButtons;
     juce::ComboBox presetBox;
     juce::ToggleButton bypassButton { "BYPASS" };
     PaletteButton paletteButton;
 
-    // visualizador, barra de sample y sync
+    // visualizador, barra de sample, sync y tremolo
     ReverseEnvelopeDisplay display;
     juce::TextButton recButton  { "REC" };
     juce::TextButton loadButton { "LOAD" };
@@ -179,6 +214,7 @@ private:
     bool wasRecording = false;
 
     std::array<juce::TextButton, 4> syncButtons;
+    std::array<juce::TextButton, 4> tremoloButtons;
 
     // perillas
     KnobComponent decayKnob;
@@ -190,6 +226,10 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
     std::unique_ptr<juce::ParameterAttachment> syncAttachment;
     std::unique_ptr<juce::ParameterAttachment> swellAttachment;
+    std::unique_ptr<juce::ParameterAttachment> decayAttachment;
+    std::unique_ptr<juce::ParameterAttachment> modeAttachment;
+    std::unique_ptr<juce::ParameterAttachment> stutterAttachment;
+    std::unique_ptr<juce::ParameterAttachment> tremoloAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BackVerbAudioProcessorEditor)
 };

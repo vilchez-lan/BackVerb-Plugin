@@ -3,19 +3,22 @@
 
 namespace
 {
-    constexpr double kFallbackBpm        = 120.0;   // standalone / host sin tempo
-    constexpr double kMinBpm             = 40.0;    // dimensiona los buffers
-    constexpr double kMaxBpm             = 300.0;
-    constexpr double kMaxWindowQuarters  = 16.0;    // 4 compases de 4/4
-    constexpr double kEdgeFadeSeconds    = 0.005;
-    constexpr double kSmoothSeconds      = 0.02;
-    constexpr double kBarMultipliers[4]  = { 0.5, 1.0, 2.0, 4.0 };   // 1/2, 1 BAR, 2 BARS, 4 BARS
-    constexpr float  kHalfPi             = juce::MathConstants<float>::halfPi;
-    constexpr float  kPi                 = juce::MathConstants<float>::pi;
+    constexpr double kFallbackBpm          = 120.0;   // standalone / host sin tempo
+    constexpr double kMinBpm               = 40.0;    // dimensiona los buffers
+    constexpr double kMaxBpm               = 300.0;
+    constexpr double kMaxWindowQuarters    = 16.0;    // 4 compases de 4/4
+    constexpr double kEdgeFadeSeconds      = 0.005;
+    constexpr double kSmoothSeconds        = 0.02;
+    constexpr double kBarMultipliers[4]    = { 0.5, 1.0, 2.0, 4.0 };   // 1/2, 1 BAR, 2 BARS, 4 BARS
+    constexpr double kStutterQuarters[3]   = { 0.5, 0.25, 0.125 };     // 1/8, 1/16, 1/32
+    constexpr double kTremoloQuarters[4]   = { 0.0, 0.5, 0.25, 0.125 }; // OFF, 1/8, 1/16, 1/32
+    constexpr float  kHalfPi               = juce::MathConstants<float>::halfPi;
+    constexpr float  kPi                   = juce::MathConstants<float>::pi;
+    constexpr float  kTwoPi                = juce::MathConstants<float>::twoPi;
 
-    constexpr double kMaxSampleSeconds   = 30.0;    // captura / carga de sample
-    constexpr double kMaxTailSeconds     = 8.0;     // cola máxima de la reverb en el render
-    constexpr int    kMinSampleSamples   = 64;
+    constexpr double kMaxSampleSeconds     = 30.0;    // captura / carga de sample
+    constexpr double kMaxTailSeconds       = 8.0;     // cola máxima de la reverb en el render
+    constexpr int    kMinSampleSamples     = 64;
 
     // DECAY (s) -> parámetros de juce::dsp::Reverb (100% húmeda; la mezcla se hace aparte)
     juce::dsp::Reverb::Parameters makeReverbParams (float decay)
@@ -48,14 +51,17 @@ BackVerbAudioProcessor::BackVerbAudioProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMETERS", BackVerb::createParameterLayout())
 {
-    decayParam  = apvts.getRawParameterValue (BackVerb::ParamID::decay);
-    swellParam  = apvts.getRawParameterValue (BackVerb::ParamID::swell);
-    filterParam = apvts.getRawParameterValue (BackVerb::ParamID::filter);
-    mixParam    = apvts.getRawParameterValue (BackVerb::ParamID::mix);
-    syncParam   = apvts.getRawParameterValue (BackVerb::ParamID::sync);
-    bypassParam = apvts.getRawParameterValue (BackVerb::ParamID::bypass);
+    decayParam       = apvts.getRawParameterValue (BackVerb::ParamID::decay);
+    swellParam       = apvts.getRawParameterValue (BackVerb::ParamID::swell);
+    filterParam      = apvts.getRawParameterValue (BackVerb::ParamID::filter);
+    mixParam         = apvts.getRawParameterValue (BackVerb::ParamID::mix);
+    syncParam        = apvts.getRawParameterValue (BackVerb::ParamID::sync);
+    bypassParam      = apvts.getRawParameterValue (BackVerb::ParamID::bypass);
+    modeParam        = apvts.getRawParameterValue (BackVerb::ParamID::mode);
+    stutterRateParam = apvts.getRawParameterValue (BackVerb::ParamID::stutterRate);
+    tremoloParam     = apvts.getRawParameterValue (BackVerb::ParamID::tremolo);
 
-    formatManager.registerBasicFormats();   // WAV, AIFF (+ MP3 con JUCE_USE_MP3AUDIOFORMAT=1)
+    formatManager.registerBasicFormats();   // WAV, AIFF, FLAC (+ MP3 con JUCE_USE_MP3AUDIOFORMAT=1)
 }
 
 //==============================================================================
@@ -81,7 +87,7 @@ void BackVerbAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     reverbBuffer.setSize (2, scratchCapacity, false, true, false);
     reverbBuffer.clear();
 
-    // v2.0: sample (hasta 30 s a la frecuencia actual) + render de preescucha (sample + cola de reverb)
+    // Sample (hasta 30 s a la frecuencia actual) + render de preescucha (sample + cola de reverb)
     previewing.store (false);
     waitWhileSet (audioInPreviewBlock);
     previewPos.store (0);
@@ -138,6 +144,7 @@ void BackVerbAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     hostWasPlaying = false;
     filterCounter = 0;
     lastDecay = -1.0f;
+    freeTremSampleCounter = 0.0;
 
     tailSeconds.store (0.0);
 }
@@ -229,11 +236,24 @@ void BackVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     const int syncIdx = juce::jlimit (0, 3, (int) std::lround (syncParam->load()));
     const double windowQuarters = juce::jmin (kMaxWindowQuarters, host.quartersPerBar * kBarMultipliers[syncIdx]);
     const double bpm = juce::jlimit (kMinBpm, kMaxBpm, host.bpm);
+    lastHostBpm.store (bpm, std::memory_order_relaxed);
+
     const double samplesPerQuarter = 60.0 / bpm * currentSampleRate;
 
     const int windowLen = juce::jlimit (juce::jmin (1024, maxWindowSamples), maxWindowSamples,
                                         (int) std::lround (windowQuarters * samplesPerQuarter));
     tailSeconds.store ((double) windowLen / currentSampleRate);
+
+    // ---- Parámetros v3.0: modo dual (REVERSE / STUTTER) + TREMOLO
+    const int modeIdx        = juce::jlimit (0, 1, (int) std::lround (modeParam->load()));
+    const int stutterRateIdx = juce::jlimit (0, 2, (int) std::lround (stutterRateParam->load()));
+    const int tremoloIdx     = juce::jlimit (0, 3, (int) std::lround (tremoloParam->load()));
+
+    const int stutterSliceLen = juce::jlimit (64, maxWindowSamples,
+                                              (int) std::lround (kStutterQuarters[stutterRateIdx] * samplesPerQuarter));
+    const double tremCycleSamples = tremoloIdx > 0
+        ? juce::jmax (16.0, kTremoloQuarters[tremoloIdx] * samplesPerQuarter)
+        : 0.0;
 
     // ---- Alineación de la ventana a la rejilla musical del DAW
     const bool hostRunning = host.playing && host.hasPpq;
@@ -276,11 +296,13 @@ void BackVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     while (offset < numSamples)
     {
         const int n = juce::jmin (scratchCapacity, numSamples - offset);
-        processChunk (buffer, offset, n, windowLen);
+        const double chunkPpq = host.ppq + ((double) offset / samplesPerQuarter);
+        processChunk (buffer, offset, n, windowLen, modeIdx, stutterSliceLen,
+                      tremCycleSamples, chunkPpq, samplesPerQuarter, hostRunning);
         offset += n;
     }
 
-    // ---- Preescucha: suma el render (invertido y procesado) a la salida
+    // ---- Preescucha: suma el render (procesado) a la salida
     audioInPreviewBlock.store (true);
     if (previewing.load())
     {
@@ -301,7 +323,16 @@ void BackVerbAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     audioInPreviewBlock.store (false);
 }
 
-void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int offset, int numSamples, int windowLen) noexcept
+void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer,
+                                           int offset,
+                                           int numSamples,
+                                           int windowLen,
+                                           int modeIdx,
+                                           int stutterSliceLen,
+                                           double tremCycleSamples,
+                                           double ppqAtChunkStart,
+                                           double samplesPerQuarter,
+                                           bool hostRunning) noexcept
 {
     // 1) Entrada -> reverb 100% húmeda (en tiempo real, repartiendo el coste entre bloques)
     for (int ch = 0; ch < 2; ++ch)
@@ -342,35 +373,90 @@ void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int
         capR[capPos] = revR[i];
         ++capPos;
 
-        // 3) Reproducción invertida con envolvente exponencial (SWELL) y fades en los bordes
+        // 3) Reproducción Dual: REVERSE (mode 0) o STUTTER (mode 1) + envolvente SWELL
         const float swell = swellSmoothed.getNextValue();
         float wetL = 0.0f, wetR = 0.0f;
 
         if (playPos < playLen)
         {
-            const int idx = playLen - 1 - playPos;
-
-            if (idx >= playValidFrom)
+            if (modeIdx == 0)
             {
-                const float t = ((float) playPos + 0.5f) / (float) playLen;
-                const float k = 1.0f + 0.06f * swell;
-                float gain = (std::exp (k * t) - 1.0f) / (std::exp (k) - 1.0f);
+                // ---- MODO REVERSE ----
+                const int idx = playLen - 1 - playPos;
+                if (idx >= playValidFrom)
+                {
+                    const float t = ((float) playPos + 0.5f) / (float) playLen;
+                    const float k = 1.0f + 0.06f * swell;
+                    float gain = (std::exp (k * t) - 1.0f) / (std::exp (k) - 1.0f);
 
-                if (playPos < fadeSamples)
-                    gain *= 0.5f * (1.0f - std::cos (kPi * (float) playPos / (float) fadeSamples));
+                    if (fadeSamples > 0 && playPos < fadeSamples)
+                        gain *= 0.5f * (1.0f - std::cos (kPi * (float) playPos / (float) fadeSamples));
 
-                const int remaining = playLen - 1 - playPos;
-                if (remaining < fadeSamples)
-                    gain *= 0.5f * (1.0f - std::cos (kPi * (float) remaining / (float) fadeSamples));
+                    const int remaining = playLen - 1 - playPos;
+                    if (fadeSamples > 0 && remaining < fadeSamples)
+                        gain *= 0.5f * (1.0f - std::cos (kPi * (float) remaining / (float) fadeSamples));
 
-                wetL = playL[idx] * gain;
-                wetR = playR[idx] * gain;
+                    wetL = playL[idx] * gain;
+                    wetR = playR[idx] * gain;
+                }
+            }
+            else
+            {
+                // ---- MODO STUTTER (repeticiones rítmicas sincronizadas al BPM) ----
+                const int avail = playLen - playValidFrom;
+                if (avail > 0)
+                {
+                    const int effSlice  = juce::jlimit (1, avail, stutterSliceLen);
+                    const int posInSlice = playPos % effSlice;
+                    const int idx       = playValidFrom + posInSlice;
+                    const int sliceFade = juce::jmin (fadeSamples, effSlice / 6);
+
+                    const float t = ((float) playPos + 0.5f) / (float) playLen;
+                    const float k = 1.0f + 0.06f * swell;
+                    const float expGain = (std::exp (k * t) - 1.0f) / (std::exp (k) - 1.0f);
+                    const float swellNorm = swell * 0.01f;
+                    float gain = (1.0f - swellNorm) + swellNorm * expGain;
+
+                    if (sliceFade > 0 && posInSlice < sliceFade)
+                        gain *= 0.5f * (1.0f - std::cos (kPi * (float) posInSlice / (float) sliceFade));
+
+                    const int remSlice = effSlice - 1 - posInSlice;
+                    if (sliceFade > 0 && remSlice < sliceFade)
+                        gain *= 0.5f * (1.0f - std::cos (kPi * (float) remSlice / (float) sliceFade));
+
+                    wetL = playL[idx] * gain;
+                    wetR = playR[idx] * gain;
+                }
             }
 
             ++playPos;
         }
 
-        // 4) Filtro resonante (paso bajo) sobre la señal húmeda
+        // 4) Tremolo sincronizado al tempo (OFF, 1/8, 1/16, 1/32)
+        if (tremCycleSamples > 0.0)
+        {
+            double phase = 0.0;
+            if (hostRunning)
+            {
+                const double sampleOffset = (double) i;
+                const double absSample = ppqAtChunkStart * samplesPerQuarter + sampleOffset;
+                phase = std::fmod (absSample, tremCycleSamples) / tremCycleSamples;
+            }
+            else
+            {
+                phase = std::fmod (freeTremSampleCounter, tremCycleSamples) / tremCycleSamples;
+            }
+
+            if (phase < 0.0)
+                phase += 1.0;
+
+            const float tremGain = 0.15f + 0.85f * 0.5f * (1.0f - std::cos (kTwoPi * (float) phase));
+            wetL *= tremGain;
+            wetR *= tremGain;
+        }
+        freeTremSampleCounter += 1.0;
+
+        // 5) Filtro resonante (paso bajo) sobre la señal húmeda
         const float cutoff = cutoffSmoothed.getNextValue();
         if ((filterCounter++ & 15) == 0)
             filter.setCutoffFrequency (cutoff);
@@ -378,7 +464,7 @@ void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int
         wetL = filter.processSample (0, wetL);
         wetR = filter.processSample (1, wetR);
 
-        // 5) Mezcla equal-power + bypass con crossfade
+        // 6) Mezcla equal-power + bypass con crossfade
         const float m = mixSmoothed.getNextValue();
         const float b = bypassSmoothed.getNextValue();
         const float wetGain = std::sin (m * kHalfPi);
@@ -421,7 +507,7 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 }
 
 //==============================================================================
-// v2.0: captura, carga, preescucha y render offline (hilo de mensajes)
+// Captura, carga, preescucha y render offline (hilo de mensajes)
 //==============================================================================
 bool BackVerbAudioProcessor::startRecording()
 {
@@ -480,7 +566,7 @@ bool BackVerbAudioProcessor::loadSampleFromFile (const juce::File& file, juce::S
     std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
     if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
     {
-        errorMessage = "Unsupported or unreadable audio file (WAV, AIFF or MP3).";
+        errorMessage = "Unsupported or unreadable audio file (WAV, AIFF, MP3 or FLAC).";
         return false;
     }
 
@@ -576,7 +662,8 @@ void BackVerbAudioProcessor::setTrim (float start, float end) noexcept
 }
 
 //------------------------------------------------------------------------------
-// Render offline: Reverb (DECAY) -> Inversión -> Curva exponencial (SWELL) -> Filtro (FILTER) -> Ganancia (MIX)
+// Render offline v3.0:
+// Reverb (DECAY) -> [Inversión (REVERSE) | Repeticiones (STUTTER)] -> SWELL -> TREMOLO -> Filtro (FILTER) -> Ganancia (MIX)
 bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out) const
 {
     if (! hasSample())
@@ -590,11 +677,16 @@ bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out
     if (segLen < kMinSampleSamples)
         return false;
 
-    const float decay  = decayParam->load();
-    const float swell  = swellParam->load();
-    const float cutoff = filterParam->load();
-    const float mix    = mixParam->load();
-    const double sr    = currentSampleRate;
+    const float decay          = decayParam->load();
+    const float swell          = swellParam->load();
+    const float cutoff         = filterParam->load();
+    const float mix            = mixParam->load();
+    const int modeIdx          = juce::jlimit (0, 1, (int) std::lround (modeParam->load()));
+    const int stutterRateIdx   = juce::jlimit (0, 2, (int) std::lround (stutterRateParam->load()));
+    const int tremoloIdx       = juce::jlimit (0, 3, (int) std::lround (tremoloParam->load()));
+    const double sr            = currentSampleRate;
+    const double bpm           = juce::jlimit (kMinBpm, kMaxBpm, lastHostBpm.load (std::memory_order_relaxed));
+    const double samplesPerQtr = 60.0 / bpm * sr;
 
     // El fragmento + la cola de la reverb (que al invertir pasa a ser la subida previa al impacto)
     const int tail = (int) std::ceil ((double) juce::jlimit (0.2f, (float) kMaxTailSeconds, decay) * sr);
@@ -620,33 +712,80 @@ bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out
         }
     }
 
-    // 2) Inversión
-    out.reverse (0, totalLen);
+    // 2) Motor Dual: REVERSE vs STUTTER
+    const int edgeFade = juce::jmin (juce::roundToInt (0.005 * sr), totalLen / 4);
+
+    if (modeIdx == 0)
+    {
+        // ---- REVERSE ----
+        out.reverse (0, totalLen);
+    }
+    else
+    {
+        // ---- STUTTER (repeticiones rítmicas sincronizadas al BPM) ----
+        const int sliceLen = juce::jlimit (64, totalLen,
+                                           (int) std::round (kStutterQuarters[stutterRateIdx] * samplesPerQtr));
+        const int sliceFade = juce::jmin (edgeFade, sliceLen / 6);
+
+        juce::AudioBuffer<float> sliceBuf (2, sliceLen);
+        for (int ch = 0; ch < 2; ++ch)
+            sliceBuf.copyFrom (ch, 0, out, ch, 0, sliceLen);
+
+        for (int i = 0; i < totalLen; ++i)
+        {
+            const int posInSlice = i % sliceLen;
+            float env = 1.0f;
+
+            if (sliceFade > 0 && posInSlice < sliceFade)
+                env *= 0.5f * (1.0f - std::cos (kPi * (float) posInSlice / (float) sliceFade));
+
+            const int remSlice = sliceLen - 1 - posInSlice;
+            if (sliceFade > 0 && remSlice < sliceFade)
+                env *= 0.5f * (1.0f - std::cos (kPi * (float) remSlice / (float) sliceFade));
+
+            out.getWritePointer (0)[i] = sliceBuf.getSample (0, posInSlice) * env;
+            out.getWritePointer (1)[i] = sliceBuf.getSample (1, posInSlice) * env;
+        }
+    }
 
     // 3) Curva exponencial de subida (SWELL) + fades de borde de 5 ms
     {
         const float k = 1.0f + 0.06f * swell;
         const float denom = std::exp (k) - 1.0f;
-        const int fade = juce::jmin (juce::roundToInt (0.005 * sr), totalLen / 4);
+        const float swellNorm = swell * 0.01f;
 
         for (int i = 0; i < totalLen; ++i)
         {
             const float t = ((float) i + 0.5f) / (float) totalLen;
-            float gain = (std::exp (k * t) - 1.0f) / denom;
+            const float expGain = (std::exp (k * t) - 1.0f) / denom;
+            float gain = (modeIdx == 0) ? expGain : ((1.0f - swellNorm) + swellNorm * expGain);
 
-            if (i < fade)
-                gain *= 0.5f * (1.0f - std::cos (kPi * (float) i / (float) fade));
+            if (edgeFade > 0 && i < edgeFade)
+                gain *= 0.5f * (1.0f - std::cos (kPi * (float) i / (float) edgeFade));
 
             const int remaining = totalLen - 1 - i;
-            if (remaining < fade)
-                gain *= 0.5f * (1.0f - std::cos (kPi * (float) remaining / (float) fade));
+            if (edgeFade > 0 && remaining < edgeFade)
+                gain *= 0.5f * (1.0f - std::cos (kPi * (float) remaining / (float) edgeFade));
 
             out.getWritePointer (0)[i] *= gain;
             out.getWritePointer (1)[i] *= gain;
         }
     }
 
-    // 4) Filtro resonante (paso bajo)
+    // 4) Tremolo sincronizado al BPM (si está activo)
+    if (tremoloIdx > 0)
+    {
+        const double tremCycle = juce::jmax (16.0, kTremoloQuarters[tremoloIdx] * samplesPerQtr);
+        for (int i = 0; i < totalLen; ++i)
+        {
+            const double phase = std::fmod ((double) i, tremCycle) / tremCycle;
+            const float tremGain = 0.15f + 0.85f * 0.5f * (1.0f - std::cos (kTwoPi * (float) phase));
+            out.getWritePointer (0)[i] *= tremGain;
+            out.getWritePointer (1)[i] *= tremGain;
+        }
+    }
+
+    // 5) Filtro resonante (paso bajo)
     {
         juce::dsp::StateVariableTPTFilter<float> offlineFilter;
         offlineFilter.prepare ({ sr, (juce::uint32) totalLen, 2 });
@@ -658,7 +797,7 @@ bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out
         offlineFilter.process (juce::dsp::ProcessContextReplacing<float> (block));
     }
 
-    // 5) Ganancia (MIX, misma ley equal-power que el motor en tiempo real) + protección anti-clip
+    // 6) Ganancia (MIX, misma ley equal-power que el motor en tiempo real) + protección anti-clip
     out.applyGain (std::sin (juce::jlimit (0.0f, 1.0f, mix * 0.01f) * kHalfPi));
 
     const float peak = out.getMagnitude (0, totalLen);

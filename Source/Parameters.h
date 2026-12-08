@@ -6,12 +6,15 @@ namespace BackVerb
 {
     namespace ParamID
     {
-        inline constexpr const char* decay  = "decay";
-        inline constexpr const char* swell  = "swell";
-        inline constexpr const char* filter = "filter";
-        inline constexpr const char* mix    = "mix";
-        inline constexpr const char* sync   = "sync";
-        inline constexpr const char* bypass = "bypass";
+        inline constexpr const char* decay       = "decay";
+        inline constexpr const char* swell       = "swell";
+        inline constexpr const char* filter      = "filter";
+        inline constexpr const char* mix         = "mix";
+        inline constexpr const char* sync        = "sync";
+        inline constexpr const char* bypass      = "bypass";
+        inline constexpr const char* mode        = "mode";
+        inline constexpr const char* stutterRate = "stutterRate";
+        inline constexpr const char* tremolo     = "tremolo";
     }
 
     // Úsalo en el constructor del procesador:
@@ -55,6 +58,21 @@ namespace BackVerb
         // BYPASS
         layout.add (std::make_unique<AudioParameterBool> (
             ParameterID { ParamID::bypass, 1 }, "Bypass", false));
+
+        // MODE (v3.0): Motor dual REVERSE / STUTTER
+        layout.add (std::make_unique<AudioParameterChoice> (
+            ParameterID { ParamID::mode, 1 }, "Engine Mode",
+            StringArray { "REVERSE", "STUTTER" }, 0));
+
+        // STUTTER RATE (v3.0): Subdivisiones rítmicas sincronizadas al BPM
+        layout.add (std::make_unique<AudioParameterChoice> (
+            ParameterID { ParamID::stutterRate, 1 }, "Stutter Rate",
+            StringArray { "1/8", "1/16", "1/32" }, 1));
+
+        // TREMOLO (v3.0): Modulación de amplitud sincronizada al tempo
+        layout.add (std::make_unique<AudioParameterChoice> (
+            ParameterID { ParamID::tremolo, 1 }, "Tremolo",
+            StringArray { "OFF", "1/8", "1/16", "1/32" }, 0));
 
         return layout;
     }

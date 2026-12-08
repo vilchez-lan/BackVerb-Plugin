@@ -3,7 +3,7 @@
 using namespace BackVerbUI;
 
 //==============================================================================
-// ReverseEnvelopeDisplay
+// ReverseEnvelopeDisplay (v3.0)
 //==============================================================================
 void ReverseEnvelopeDisplay::setSyncIndex (int newIndex)
 {
@@ -25,13 +25,97 @@ void ReverseEnvelopeDisplay::setSwell (float newSwellPercent)
     }
 }
 
-void ReverseEnvelopeDisplay::paintSynthetic (juce::Graphics& g)
+void ReverseEnvelopeDisplay::setDecay (float newDecaySeconds)
+{
+    newDecaySeconds = juce::jlimit (0.2f, 8.0f, newDecaySeconds);
+    if (! juce::approximatelyEqual (decay, newDecaySeconds))
+    {
+        decay = newDecaySeconds;
+        repaint();
+    }
+}
+
+void ReverseEnvelopeDisplay::setMode (int newModeIndex)
+{
+    newModeIndex = juce::jlimit (0, 1, newModeIndex);
+    if (modeIndex != newModeIndex)
+    {
+        modeIndex = newModeIndex;
+        repaint();
+    }
+}
+
+void ReverseEnvelopeDisplay::setStutterRate (int newRateIndex)
+{
+    newRateIndex = juce::jlimit (0, 2, newRateIndex);
+    if (stutterRateIndex != newRateIndex)
+    {
+        stutterRateIndex = newRateIndex;
+        repaint();
+    }
+}
+
+void ReverseEnvelopeDisplay::setTremolo (int newTremoloIndex)
+{
+    newTremoloIndex = juce::jlimit (0, 3, newTremoloIndex);
+    if (tremoloIndex != newTremoloIndex)
+    {
+        tremoloIndex = newTremoloIndex;
+        repaint();
+    }
+}
+
+bool ReverseEnvelopeDisplay::isSupportedAudioFile (const juce::String& path)
+{
+    const auto ext = juce::File (path).getFileExtension().toLowerCase();
+    return ext == ".wav" || ext == ".aif" || ext == ".aiff" || ext == ".mp3" || ext == ".flac";
+}
+
+bool ReverseEnvelopeDisplay::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (const auto& f : files)
+        if (isSupportedAudioFile (f))
+            return true;
+
+    return false;
+}
+
+void ReverseEnvelopeDisplay::fileDragEnter (const juce::StringArray&, int, int)
+{
+    fileDragOver = true;
+    repaint();
+}
+
+void ReverseEnvelopeDisplay::fileDragExit (const juce::StringArray&)
+{
+    fileDragOver = false;
+    repaint();
+}
+
+void ReverseEnvelopeDisplay::filesDropped (const juce::StringArray& files, int, int)
+{
+    fileDragOver = false;
+    repaint();
+
+    for (const auto& path : files)
+    {
+        if (isSupportedAudioFile (path))
+        {
+            if (onFileDropped)
+                onFileDropped (juce::File (path));
+            break;
+        }
+    }
+}
+
+// Estado en reposo: fondo negro (#0D0D0D) con rejilla cuadriculada limpia y vacía (sin onda sintética)
+void ReverseEnvelopeDisplay::paintEmptyGrid (juce::Graphics& g)
 {
     const auto b = getLocalBounds().toFloat();
     if (b.getWidth() < 8.0f || b.getHeight() < 8.0f)
         return;
 
-    const float sc = b.getHeight() / 125.0f;
+    const float sc = b.getHeight() / 128.0f;
     const float corner = 8.0f * sc;
     const auto& th = themeOf (*this);
 
@@ -41,598 +125,39 @@ void ReverseEnvelopeDisplay::paintSynthetic (juce::Graphics& g)
     juce::Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (clip, juce::AffineTransform());
 
-    // fondo
-    g.fillAll (th.displayBg);
+    // Fondo negro puro (#0D0D0D)
+    g.fillAll (juce::Colour (0xff0D0D0D));
 
-    // ---- rejilla vertical sincronizada al compás (1 línea por pulso, 4 pulsos = 1 compás)
-    static constexpr int beatsPerView[4] = { 2, 4, 8, 16 };
-    const int numBeats = beatsPerView[syncIndex];
+    // Rejilla cuadriculada limpia y vacía
+    const float step = juce::jmax (12.0f, 16.0f * sc);
+    g.setColour (juce::Colours::white.withAlpha (0.055f));
 
-    // líneas horizontales de referencia
-    g.setColour (th.accent.withAlpha (0.05f));
-    for (int i = 1; i < 4; ++i)
-        g.drawHorizontalLine (juce::roundToInt (b.getY() + b.getHeight() * (float) i * 0.25f), b.getX(), b.getRight());
+    for (float x = b.getX() + step; x < b.getRight(); x += step)
+        g.drawVerticalLine (juce::roundToInt (x), b.getY(), b.getBottom());
 
-    for (int i = 0; i <= numBeats; ++i)
+    for (float y = b.getY() + step; y < b.getBottom(); y += step)
+        g.drawHorizontalLine (juce::roundToInt (y), b.getX(), b.getRight());
+
+    // Eje central tenue
+    g.setColour (juce::Colours::white.withAlpha (0.10f));
+    g.drawHorizontalLine (juce::roundToInt (b.getCentreY()), b.getX(), b.getRight());
+
+    if (fileDragOver)
     {
-        const float x = b.getX() + b.getWidth() * (float) i / (float) numBeats;
-        const bool barLine = (i % 4) == 0;
-
-        g.setColour (th.accent.withAlpha (barLine ? 0.26f : 0.08f));
-        g.drawLine (x, b.getY(), x, b.getBottom(), barLine ? 1.2f : 1.0f);
-
-        // subdivisiones de medio pulso solo en vistas cortas
-        if (numBeats <= 4 && i < numBeats)
-        {
-            const float xs = x + b.getWidth() / (float) numBeats * 0.5f;
-            g.setColour (th.accent.withAlpha (0.04f));
-            g.drawLine (xs, b.getY(), xs, b.getBottom(), 1.0f);
-        }
+        g.setColour (th.accent.withAlpha (0.16f));
+        g.fillAll();
+        g.setColour (th.accent);
+        g.setFont (Fonts::mono (13.0f * sc, true));
+        g.drawText ("DROP AUDIO FILE (.WAV, .AIF, .MP3, .FLAC)", b.toNearestInt(), juce::Justification::centred, false);
     }
 
-    // ---- envolvente exponencial creciente (simétrica respecto al eje central)
-    const float midY = b.getCentreY();
-    const float halfH = b.getHeight() * 0.42f;
-    const float k = 1.0f + swell * 0.06f;              // SWELL: más alto = subida más tardía y brusca
-    const float denom = std::exp (k) - 1.0f;
-    auto env = [k, denom] (float t) { return (std::exp (k * t) - 1.0f) / denom; };
-
-    const int steps = juce::jmax (2, juce::roundToInt (b.getWidth() / 2.0f));
-
-    juce::Path upper, lower, shape;
-    for (int i = 0; i <= steps; ++i)
-    {
-        const float t = (float) i / (float) steps;
-        const float x = b.getX() + t * b.getWidth();
-        const float y = midY - env (t) * halfH;
-        if (i == 0) upper.startNewSubPath (x, y); else upper.lineTo (x, y);
-    }
-    for (int i = 0; i <= steps; ++i)
-    {
-        const float t = (float) i / (float) steps;
-        const float x = b.getX() + t * b.getWidth();
-        const float y = midY + env (t) * halfH;
-        if (i == 0) lower.startNewSubPath (x, y); else lower.lineTo (x, y);
-    }
-
-    shape = upper;
-    for (int i = steps; i >= 0; --i)
-    {
-        const float t = (float) i / (float) steps;
-        shape.lineTo (b.getX() + t * b.getWidth(), midY + env (t) * halfH);
-    }
-    shape.closeSubPath();
-
-    // relleno degradado translúcido
-    juce::ColourGradient fill (th.accent.withAlpha (0.42f), 0.0f, midY - halfH,
-                               th.accent.withAlpha (0.42f), 0.0f, midY + halfH, false);
-    fill.addColour (0.5, th.accent.withAlpha (0.06f));
-    g.setGradientFill (fill);
-    g.fillPath (shape);
-
-    // eje central
-    g.setColour (th.accent.withAlpha (0.12f));
-    g.drawHorizontalLine (juce::roundToInt (midY), b.getX(), b.getRight());
-
-    // textura de onda de audio (barras modeladas por la envolvente)
-    const float barStep = juce::jmax (2.0f, 3.0f * sc);
-    g.setColour (th.accent.withAlpha (0.40f));
-    int idx = 0;
-    for (float x = b.getX() + barStep * 0.5f; x < b.getRight(); x += barStep, ++idx)
-    {
-        const float t = (x - b.getX()) / b.getWidth();
-        float rnd = std::sin ((float) idx * 12.9898f) * 43758.5453f;
-        rnd -= std::floor (rnd);
-
-        const float bh = env (t) * halfH * (0.35f + 0.65f * rnd);
-        g.drawLine (x, midY - bh, x, midY + bh, juce::jmax (1.0f, 1.5f * sc));
-    }
-
-    // contorno
-    g.setColour (th.accent);
-    g.strokePath (upper, juce::PathStrokeType (2.0f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour (th.accent.withAlpha (0.50f));
-    g.strokePath (lower, juce::PathStrokeType (1.5f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-    // marcador del punto de impacto (final de la transición)
-    g.setColour (th.accent.withAlpha (0.65f));
-    g.drawLine (b.getRight() - 1.0f, b.getY(), b.getRight() - 1.0f, b.getBottom(), 2.0f);
-
-    // etiqueta de duración
-    static const char* names[4] = { "REVERSE  |  1/2", "REVERSE  |  1 BAR", "REVERSE  |  2 BARS", "REVERSE  |  4 BARS" };
-    g.setColour (th.textDim);
-    g.setFont (Fonts::mono (10.5f * sc, true));
-    g.drawText (names[syncIndex], juce::Rectangle<float> (b.getX() + 10.0f * sc, b.getY() + 6.0f * sc, 200.0f * sc, 14.0f * sc),
-                juce::Justification::centredLeft, false);
-
-    // borde
-    g.setColour (th.track);
-    g.drawRoundedRectangle (b.reduced (0.5f), corner, 1.0f);
+    // Borde nítido
+    g.setColour (fileDragOver ? th.accent : juce::Colours::black);
+    g.drawRoundedRectangle (b.reduced (0.5f), corner, fileDragOver ? 2.0f : 1.5f);
 }
 
 //==============================================================================
-// KnobComponent
-//==============================================================================
-namespace
-{
-    juce::String formatValue (KnobComponent::Format f, double v)
-    {
-        switch (f)
-        {
-            case KnobComponent::Format::Seconds:
-                return v < 1.0 ? juce::String (juce::roundToInt (v * 1000.0)) + " ms"
-                               : juce::String (v, 2) + " s";
-            case KnobComponent::Format::Percent:
-                return juce::String (v, 1) + " %";
-            case KnobComponent::Format::Hertz:
-                return v >= 1000.0 ? juce::String (v / 1000.0, 2) + " kHz"
-                                   : juce::String (juce::roundToInt (v)) + " Hz";
-        }
-        return {};
-    }
-
-    double parseValue (KnobComponent::Format f, const juce::String& text)
-    {
-        const auto t = text.trim().toLowerCase();
-        double n = t.getDoubleValue();
-
-        if (f == KnobComponent::Format::Seconds && t.endsWith ("ms"))
-            n /= 1000.0;
-        else if (f == KnobComponent::Format::Hertz && t.contains ("k"))
-            n *= 1000.0;
-
-        return n;
-    }
-}
-
-KnobComponent::KnobComponent (juce::AudioProcessorValueTreeState& apvts,
-                              const juce::String& paramID,
-                              const juce::String& titleText,
-                              Format format)
-    : title (titleText)
-{
-    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    slider.setRotaryParameters ({ juce::MathConstants<float>::pi * 1.25f,
-                                  juce::MathConstants<float>::pi * 2.75f,
-                                  true });
-    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 20);
-
-    // Shift = ajuste fino (modo velocidad); doble clic = valor por defecto
-    slider.setVelocityBasedMode (false);
-    slider.setVelocityModeParameters (1.0, 1, 0.0, true, juce::ModifierKeys::shiftModifier);
-
-    addAndMakeVisible (slider);
-
-    attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramID, slider);
-
-    // Después del attachment: éste reescribe las funciones de texto del slider
-    slider.textFromValueFunction = [format] (double v) { return formatValue (format, v); };
-    slider.valueFromTextFunction = [format] (const juce::String& s) { return parseValue (format, s); };
-
-    if (auto* p = apvts.getParameter (paramID))
-        slider.setDoubleClickReturnValue (true, (double) p->convertFrom0to1 (p->getDefaultValue()));
-
-    slider.updateText();
-}
-
-void KnobComponent::paint (juce::Graphics& g)
-{
-    const auto& th = themeOf (*this);
-    const float h = (float) getHeight();
-
-    g.setColour (th.textDim);
-    g.setFont (Fonts::ui (juce::jmax (10.0f, h * 0.095f), true).withExtraKerningFactor (0.14f));
-    g.drawText (title, 0, 0, getWidth(), juce::roundToInt (h * 0.14f), juce::Justification::centred, false);
-}
-
-void KnobComponent::resized()
-{
-    const int titleH = juce::roundToInt ((float) getHeight() * 0.14f);
-    const int textH  = juce::jmax (16, juce::roundToInt ((float) getHeight() * 0.17f));
-
-    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, juce::roundToInt ((float) getWidth() * 0.8f), textH);
-    slider.setBounds (0, titleH, getWidth(), getHeight() - titleH);
-}
-
-//==============================================================================
-// Presets de interfaz (solo escriben parámetros del APVTS)
-//==============================================================================
-namespace
-{
-    struct Preset { const char* name; float decay, swell, filter, mix; int sync; };
-
-    constexpr Preset presets[] =
-    {
-        { "Init",         2.0f, 60.0f,  8000.0f, 35.0f, 1 },
-        { "Vocal Swell",  3.0f, 70.0f,  6000.0f, 40.0f, 2 },
-        { "Short Riser",  1.2f, 45.0f, 12000.0f, 30.0f, 0 },
-        { "Dreamy Wash",  5.5f, 80.0f,  4500.0f, 55.0f, 3 },
-        { "Hard Pull",    1.8f, 90.0f, 10000.0f, 45.0f, 1 }
-    };
-}
-
-//==============================================================================
-// BackVerbAudioProcessorEditor
-//==============================================================================
-BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcessor& p)
-    : AudioProcessorEditor (&p),
-      processorRef (p),
-      apvts (p.apvts),
-      decayKnob  (p.apvts, BackVerb::ParamID::decay,  "DECAY",  KnobComponent::Format::Seconds),
-      swellKnob  (p.apvts, BackVerb::ParamID::swell,  "SWELL",  KnobComponent::Format::Percent),
-      filterKnob (p.apvts, BackVerb::ParamID::filter, "FILTER", KnobComponent::Format::Hertz),
-      mixKnob    (p.apvts, BackVerb::ParamID::mix,    "MIX",    KnobComponent::Format::Percent)
-{
-    setLookAndFeel (&laf);
-    laf.setTheme (computeTheme());   // tema guardado en el estado (por defecto: Street Lime)
-
-    // ---- cabecera
-    for (int i = 0; i < (int) std::size (presets); ++i)
-        presetBox.addItem (presets[(size_t) i].name, i + 1);
-    presetBox.setSelectedId (1, juce::dontSendNotification);
-    presetBox.onChange = [this] { applyPreset (presetBox.getSelectedId() - 1); };
-    addAndMakeVisible (presetBox);
-
-    addAndMakeVisible (bypassButton);
-    bypassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, BackVerb::ParamID::bypass, bypassButton);
-
-    addAndMakeVisible (paletteButton);
-    paletteButton.onClick = [this] { showThemeMenu(); };
-
-    // ---- visualizador
-    addAndMakeVisible (display);
-
-    // ---- barra superior del visualizador: REC / LOAD / PLAY / DRAG WAV (v2.0)
-    display.onTrimChanged = [this] (float start, float end) { processorRef.setTrim (start, end); };
-
-    for (auto* b : { &recButton, &loadButton, &playButton })
-    {
-        b->getProperties().set ("compact", true);
-        addAndMakeVisible (*b);
-    }
-    recButton.getProperties().set ("record", true);
-
-    recButton.onClick  = [this] { toggleRecording(); };
-    loadButton.onClick = [this] { launchFileChooser(); };
-    playButton.onClick = [this] { togglePreview(); };
-
-    dragButton.renderFile = [this] { return processorRef.renderTrimmedToTempFile(); };
-    addAndMakeVisible (dragButton);
-
-    // ---- pastillas de duración (mutuamente excluyentes)
-    static const char* syncNames[4] = { "1/2", "1 BAR", "2 BARS", "4 BARS" };
-    for (size_t i = 0; i < syncButtons.size(); ++i)
-    {
-        auto& btn = syncButtons[i];
-        btn.setButtonText (syncNames[i]);
-        btn.setClickingTogglesState (true);
-        btn.setRadioGroupId (1001);
-        btn.onClick = [this, i]
-        {
-            if (syncButtons[i].getToggleState() && syncAttachment != nullptr)
-                syncAttachment->setValueAsCompleteGesture ((float) i);
-        };
-        addAndMakeVisible (btn);
-    }
-
-    syncAttachment = std::make_unique<juce::ParameterAttachment> (
-        *apvts.getParameter (BackVerb::ParamID::sync),
-        [this] (float v)
-        {
-            const int idx = juce::jlimit (0, 3, juce::roundToInt (v));
-            syncButtons[(size_t) idx].setToggleState (true, juce::dontSendNotification);
-            display.setSyncIndex (idx);
-        });
-    syncAttachment->sendInitialUpdate();
-
-    swellAttachment = std::make_unique<juce::ParameterAttachment> (
-        *apvts.getParameter (BackVerb::ParamID::swell),
-        [this] (float v) { display.setSwell (v); });
-    swellAttachment->sendInitialUpdate();
-
-    // ---- perillas
-    addAndMakeVisible (decayKnob);
-    addAndMakeVisible (swellKnob);
-    addAndMakeVisible (filterKnob);
-    addAndMakeVisible (mixKnob);
-
-    apvts.state.addListener (this);   // restaura el tema si el host recarga el estado
-
-    refreshSampleDisplay();           // si el editor se reabre con un sample ya cargado
-    startTimerHz (30);
-
-    // ---- ventana redimensionable manteniendo 700x480
-    setResizable (true, true);
-    setResizeLimits (560, 384, 1400, 960);
-    getConstrainer()->setFixedAspectRatio (700.0 / 480.0);
-    setSize (700, 480);
-}
-
-BackVerbAudioProcessorEditor::~BackVerbAudioProcessorEditor()
-{
-    stopTimer();
-    apvts.state.removeListener (this);
-    cancelPendingUpdate();
-    setLookAndFeel (nullptr);
-}
-
-void BackVerbAudioProcessorEditor::applyPreset (int index)
-{
-    if (index < 0 || index >= (int) std::size (presets))
-        return;
-
-    const auto& pr = presets[(size_t) index];
-
-    auto setParam = [this] (const char* id, float value)
-    {
-        if (auto* p = apvts.getParameter (id))
-        {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost (p->convertTo0to1 (value));
-            p->endChangeGesture();
-        }
-    };
-
-    setParam (BackVerb::ParamID::decay,  pr.decay);
-    setParam (BackVerb::ParamID::swell,  pr.swell);
-    setParam (BackVerb::ParamID::filter, pr.filter);
-    setParam (BackVerb::ParamID::mix,    pr.mix);
-    setParam (BackVerb::ParamID::sync,   (float) pr.sync);
-}
-
-//==============================================================================
-void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
-{
-    const float s = uiScale;
-    const auto& th = laf.getTheme();
-
-    g.fillAll (th.background);
-
-    for (auto* r : { &headerPanel, &displayPanel, &syncPanel, &knobPanel })
-        laf.drawPanel (g, *r, s);
-
-    // ---- logo (barras de amplitud creciente) + título
-    {
-        const float bw = 3.4f * s, gap = 1.6f * s;
-        const float logoH = 24.0f * s;
-        const float x0 = 30.0f * s;
-        const float yBottom = headerPanel.getCentreY() + logoH * 0.5f;
-        static constexpr float fr[5] = { 0.22f, 0.38f, 0.58f, 0.80f, 1.00f };
-
-        for (int i = 0; i < 5; ++i)
-        {
-            g.setColour (th.accent.withAlpha (0.45f + 0.55f * (float) i / 4.0f));
-            const float bh = logoH * fr[i];
-            g.fillRoundedRectangle (x0 + (float) i * (bw + gap), yBottom - bh, bw, bh, bw * 0.5f);
-        }
-
-        g.setColour (th.text);
-        g.setFont (juce::Font (juce::FontOptions (21.0f * s, juce::Font::bold).withKerningFactor (0.14f)));
-        g.drawText ("BACKVERB",
-                    juce::Rectangle<float> (64.0f * s, headerPanel.getY(), 160.0f * s, headerPanel.getHeight()).toNearestInt(),
-                    juce::Justification::centredLeft, false);
-    }
-
-    // ---- etiqueta de la barra de duración
-    g.setColour (th.textDim);
-    g.setFont (juce::Font (juce::FontOptions (11.5f * s, juce::Font::bold).withKerningFactor (0.14f)));
-    g.drawText ("TRANSITION",
-                juce::Rectangle<float> (32.0f * s, syncPanel.getY(), 110.0f * s, syncPanel.getHeight()).toNearestInt(),
-                juce::Justification::centredLeft, false);
-}
-
-void BackVerbAudioProcessorEditor::resized()
-{
-    uiScale = (float) getWidth() / 700.0f;
-    const float s = uiScale;
-
-    auto R = [s] (float x, float y, float w, float h)
-    {
-        return juce::Rectangle<float> (x * s, y * s, w * s, h * s);
-    };
-
-    headerPanel  = R (16.0f,  16.0f, 668.0f,  52.0f);
-    displayPanel = R (16.0f,  80.0f, 668.0f, 141.0f);
-    syncPanel    = R (16.0f, 233.0f, 668.0f,  56.0f);
-    knobPanel    = R (16.0f, 301.0f, 668.0f, 163.0f);
-
-    // cabecera: logo/título (paint) | presets centrados | bypass a la derecha
-    presetBox.setBounds    (R (240.0f, 27.0f, 220.0f, 30.0f).toNearestInt());
-    bypassButton.setBounds (R (578.0f, 27.0f,  92.0f, 30.0f).toNearestInt());
-    paletteButton.setBounds (R (542.0f, 28.0f, 28.0f, 28.0f).toNearestInt());
-
-    // barra de sample (dentro de la franja superior del visualizador)
-    recButton.setBounds  (R (450.0f, 94.0f, 40.0f, 20.0f).toNearestInt());
-    loadButton.setBounds (R (496.0f, 94.0f, 44.0f, 20.0f).toNearestInt());
-    playButton.setBounds (R (546.0f, 94.0f, 44.0f, 20.0f).toNearestInt());
-    dragButton.setBounds (R (596.0f, 94.0f, 72.0f, 20.0f).toNearestInt());
-
-    // visualizador (125 px de alto en escala 1:1)
-    display.setBounds (R (24.0f, 88.0f, 652.0f, 125.0f).toNearestInt());
-
-    // pastillas de duración
-    for (size_t i = 0; i < syncButtons.size(); ++i)
-        syncButtons[i].setBounds (R (150.0f + (float) i * 130.0f, 245.0f, 122.0f, 32.0f).toNearestInt());
-
-    // fila de perillas
-    KnobComponent* knobs[4] = { &decayKnob, &swellKnob, &filterKnob, &mixKnob };
-    for (int i = 0; i < 4; ++i)
-        knobs[i]->setBounds (R (16.0f + (float) i * 167.0f + 10.0f, 311.0f, 147.0f, 143.0f).toNearestInt());
-}
-
-//==============================================================================
-// PaletteButton: ícono de paleta de pintura dibujado en vectores
-//==============================================================================
-void PaletteButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
-{
-    const auto& th = themeOf (*this);
-
-    auto r = getLocalBounds().toFloat().reduced (1.0f);
-    const float corner = r.getHeight() * 0.30f;
-
-    g.setColour (highlighted || down ? th.raised.brighter (0.12f) : th.raised);
-    g.fillRoundedRectangle (r, corner);
-    g.setColour (highlighted || down ? th.accent : th.border);
-    g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.0f);
-
-    // cuerpo de la paleta + agujero del pulgar
-    const auto icon = r.reduced (r.getHeight() * 0.22f);
-    const auto c = icon.getCentre();
-    const float rad = icon.getWidth() * 0.5f;
-
-    g.setColour (th.text);
-    g.drawEllipse (icon, 1.5f);
-    g.drawEllipse (juce::Rectangle<float> (rad * 0.50f, rad * 0.50f)
-                       .withCentre ({ c.x + rad * 0.45f, c.y + rad * 0.55f }), 1.3f);
-
-    // gotas de color
-    const juce::Colour dots[4] = { th.accent, th.text, th.bypassLed, th.textDim };
-    const juce::Point<float> offs[4] = { { -0.52f, 0.10f }, { -0.30f, -0.44f }, { 0.15f, -0.54f }, { 0.54f, -0.14f } };
-    const float pr = rad * 0.17f;
-
-    for (int i = 0; i < 4; ++i)
-    {
-        g.setColour (dots[i]);
-        g.fillEllipse (c.x + offs[i].x * rad - pr, c.y + offs[i].y * rad - pr, pr * 2.0f, pr * 2.0f);
-    }
-}
-
-//==============================================================================
-// Temas de color: estado persistente en apvts.state (ValueTree), solo hilo de mensajes
-//==============================================================================
-namespace
-{
-    const juce::Identifier themeIndexId   ("themeIndex");
-    const juce::Identifier customAccentId ("customAccent");
-
-    // ColourSelector que notifica cada cambio de color en vivo
-    class AccentPicker : public juce::ColourSelector,
-                         private juce::ChangeListener
-    {
-    public:
-        AccentPicker (juce::Colour initial, const Theme& theme, std::function<void (juce::Colour)> onColourChanged)
-            : juce::ColourSelector (juce::ColourSelector::showColourAtTop
-                                        | juce::ColourSelector::showSliders
-                                        | juce::ColourSelector::showColourspace, 4, 7),
-              callback (std::move (onColourChanged))
-        {
-            setColour (juce::ColourSelector::backgroundColourId, theme.panel);
-            setColour (juce::ColourSelector::labelTextColourId,  theme.text);
-            setCurrentColour (initial, juce::dontSendNotification);
-            addChangeListener (this);
-            setSize (250, 300);
-        }
-
-        ~AccentPicker() override { removeChangeListener (this); }
-
-    private:
-        void changeListenerCallback (juce::ChangeBroadcaster*) override
-        {
-            if (callback)
-                callback (getCurrentColour());
-        }
-
-        std::function<void (juce::Colour)> callback;
-    };
-}
-
-Theme BackVerbAudioProcessorEditor::computeTheme() const
-{
-    const int index = juce::jlimit (0, Theme::numPresets - 1, (int) apvts.state.getProperty (themeIndexId, 0));
-    auto theme = Theme::preset (index);
-
-    const auto hex = apvts.state.getProperty (customAccentId, juce::String()).toString();
-    if (hex.isNotEmpty())
-        theme = theme.withAccent (juce::Colour::fromString (hex));
-
-    return theme;
-}
-
-void BackVerbAudioProcessorEditor::applyTheme (const Theme& newTheme)
-{
-    const auto& current = laf.getTheme();
-    if (newTheme == current)
-        return;
-
-    const bool accentOnly = newTheme.sameSurfaces (current);
-    laf.setTheme (newTheme);
-
-    if (accentOnly)
-        repaint();                  // cambio de acento en vivo (arrastre del selector)
-    else
-        sendLookAndFeelChange();    // cambio de tema: recrea textos de perillas/combos y repinta todo
-}
-
-void BackVerbAudioProcessorEditor::selectThemePreset (int index)
-{
-    apvts.state.setProperty (themeIndexId, juce::jlimit (0, Theme::numPresets - 1, index), nullptr);
-    apvts.state.removeProperty (customAccentId, nullptr);
-    applyTheme (computeTheme());
-}
-
-void BackVerbAudioProcessorEditor::setCustomAccent (juce::Colour newAccent)
-{
-    apvts.state.setProperty (customAccentId, newAccent.withAlpha (1.0f).toString(), nullptr);
-    applyTheme (computeTheme());
-}
-
-void BackVerbAudioProcessorEditor::showThemeMenu()
-{
-    const bool hasCustom = apvts.state.getProperty (customAccentId, juce::String()).toString().isNotEmpty();
-    const int current = juce::jlimit (0, Theme::numPresets - 1, (int) apvts.state.getProperty (themeIndexId, 0));
-
-    juce::PopupMenu menu;
-    for (int i = 0; i < Theme::numPresets; ++i)
-        menu.addColouredItem (i + 1, Theme::presetName (i), Theme::preset (i).accent, true, ! hasCustom && i == current);
-
-    menu.addSeparator();
-    menu.addItem (100, "Color Personalizado...", true, hasCustom);
-
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&paletteButton),
-                        [safe = juce::Component::SafePointer<BackVerbAudioProcessorEditor> (this)] (int result)
-                        {
-                            if (safe == nullptr || result == 0)
-                                return;
-
-                            if (result == 100)
-                                safe->showAccentPicker();
-                            else
-                                safe->selectThemePreset (result - 1);
-                        });
-}
-
-void BackVerbAudioProcessorEditor::showAccentPicker()
-{
-    auto picker = std::make_unique<AccentPicker> (
-        laf.getTheme().accent, laf.getTheme(),
-        [safe = juce::Component::SafePointer<BackVerbAudioProcessorEditor> (this)] (juce::Colour c)
-        {
-            if (safe != nullptr)
-                safe->setCustomAccent (c);
-        });
-
-    juce::CallOutBox::launchAsynchronously (std::move (picker), paletteButton.getBounds(), this);
-}
-
-// Cambios del estado (p. ej. el DAW recarga el proyecto): reaplicar el tema en el hilo de mensajes
-void BackVerbAudioProcessorEditor::valueTreePropertyChanged (juce::ValueTree& tree, const juce::Identifier& property)
-{
-    if (tree == apvts.state && (property == themeIndexId || property == customAccentId))
-        triggerAsyncUpdate();
-}
-
-void BackVerbAudioProcessorEditor::valueTreeRedirected (juce::ValueTree&)
-{
-    triggerAsyncUpdate();
-}
-
-void BackVerbAudioProcessorEditor::handleAsyncUpdate()
-{
-    applyTheme (computeTheme());
-}
-
-//==============================================================================
-// ReverseEnvelopeDisplay - modo muestra: onda real + marcadores de recorte (v2.0)
+// ReverseEnvelopeDisplay - modo muestra y grabación
 //==============================================================================
 void ReverseEnvelopeDisplay::setPeaks (std::vector<float> mins, std::vector<float> maxs)
 {
@@ -708,7 +233,7 @@ ReverseEnvelopeDisplay::Drag ReverseEnvelopeDisplay::pickMarker (float x) const
     const float w = (float) getWidth();
     const float xs = trimStart * w;
     const float xe = trimEnd * w;
-    const float hit = 10.0f * ((float) getHeight() / 125.0f);
+    const float hit = 10.0f * ((float) getHeight() / 128.0f);
 
     const float ds = std::abs (x - xs);
     const float de = std::abs (x - xe);
@@ -761,7 +286,7 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
 {
     if (! hasPeaks() && ! recording)
     {
-        paintSynthetic (g);   // sin sample: onda sintética + rejilla al compás
+        paintEmptyGrid (g);
         return;
     }
 
@@ -770,7 +295,7 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
     if (b.getWidth() < 8.0f || b.getHeight() < 8.0f)
         return;
 
-    const float sc = b.getHeight() / 125.0f;
+    const float sc = b.getHeight() / 128.0f;
     const float corner = 8.0f * sc;
 
     juce::Path clip;
@@ -779,7 +304,15 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
     juce::Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (clip, juce::AffineTransform());
 
-    g.fillAll (th.displayBg);
+    g.fillAll (juce::Colour (0xff0D0D0D));
+
+    // Rejilla cuadriculada sutil de fondo
+    const float gridStep = juce::jmax (12.0f, 16.0f * sc);
+    g.setColour (juce::Colours::white.withAlpha (0.045f));
+    for (float gx = b.getX() + gridStep; gx < b.getRight(); gx += gridStep)
+        g.drawVerticalLine (juce::roundToInt (gx), b.getY(), b.getBottom());
+    for (float gy = b.getY() + gridStep; gy < b.getBottom(); gy += gridStep)
+        g.drawHorizontalLine (juce::roundToInt (gy), b.getX(), b.getRight());
 
     // área de onda (la franja superior queda libre para los botones)
     const float topPad = 30.0f * sc;
@@ -788,10 +321,7 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
     const float midY = b.getY() + topPad + areaH * 0.5f;
     const float halfH = areaH * 0.5f;
 
-    g.setColour (th.accent.withAlpha (0.05f));
-    g.drawHorizontalLine (juce::roundToInt (midY - halfH * 0.5f), b.getX(), b.getRight());
-    g.drawHorizontalLine (juce::roundToInt (midY + halfH * 0.5f), b.getX(), b.getRight());
-    g.setColour (th.accent.withAlpha (0.12f));
+    g.setColour (th.accent.withAlpha (0.10f));
     g.drawHorizontalLine (juce::roundToInt (midY), b.getX(), b.getRight());
 
     if (recording)
@@ -815,11 +345,11 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
     }
     else
     {
-        // ---- forma de onda real
+        // ---- 1) Onda original tenue (alpha 0.25)
         const int numBins = (int) peakMax.size();
         const int w = (int) std::ceil (b.getWidth());
 
-        g.setColour (th.accent.withAlpha (0.90f));
+        g.setColour (th.text.withAlpha (0.25f));
         for (int x = 0; x < w; ++x)
         {
             const int bin = juce::jlimit (0, numBins - 1, (int) ((juce::int64) x * numBins / juce::jmax (1, w)));
@@ -829,11 +359,74 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
             g.drawLine (px, top, px, juce::jmax (bottom, top + 1.0f), 1.0f);
         }
 
-        // ---- área fuera de la selección, sombreada
+        // ---- 2) Superposición en vivo de la onda resultante procesada (SWELL, DECAY, MODE, TREMOLO)
         const float xs = b.getX() + trimStart * b.getWidth();
         const float xe = b.getX() + trimEnd * b.getWidth();
+        const int xStartPx = juce::jlimit (0, w - 1, juce::roundToInt (trimStart * (float) w));
+        const int xEndPx   = juce::jlimit (xStartPx + 1, w, juce::roundToInt (trimEnd * (float) w));
+        const int selWidthPx = juce::jmax (1, xEndPx - xStartPx);
 
-        g.setColour (th.displayBg.withAlpha (0.72f));
+        const int binStart = juce::jlimit (0, numBins - 1, juce::roundToInt (trimStart * (float) (numBins - 1)));
+        const int binEnd   = juce::jlimit (binStart + 1, numBins, juce::roundToInt (trimEnd * (float) numBins));
+        const int binSpan  = juce::jmax (1, binEnd - binStart);
+
+        const float k = 1.0f + 0.06f * swell;
+        const float denom = std::exp (k) - 1.0f;
+        const float swellNorm = swell * 0.01f;
+        const float decayBlend = juce::jlimit (0.0f, 0.75f, (decay - 0.2f) / 7.8f * 0.65f);
+
+        static constexpr int stutterCycles[3] = { 4, 8, 16 };
+        static constexpr int tremCycles[4]    = { 0, 4, 8, 16 };
+        const int stutCount = stutterCycles[stutterRateIndex];
+        const int tremCount = tremCycles[tremoloIndex];
+
+        g.setColour (th.accent.withAlpha (0.92f));
+        for (int x = xStartPx; x < xEndPx; ++x)
+        {
+            const float t = ((float) (x - xStartPx) + 0.5f) / (float) selWidthPx;
+
+            int srcBin = binStart;
+            if (modeIndex == 0)
+            {
+                // REVERSE: lectura invertida + suavizado de densidad según DECAY
+                const int revOffset = juce::jlimit (0, binSpan - 1, (int) ((1.0f - t) * (float) (binSpan - 1)));
+                srcBin = binStart + revOffset;
+            }
+            else
+            {
+                // STUTTER: repetición de la primera porción según subdivisión rítmica
+                const int sliceBins = juce::jmax (2, binSpan / stutCount);
+                const float slicePhase = std::fmod (t * (float) stutCount, 1.0f);
+                srcBin = binStart + juce::jlimit (0, sliceBins - 1, (int) (slicePhase * (float) sliceBins));
+            }
+
+            // Densidad/sustain simulado según DECAY sobre los picos vecinos
+            float peakAmp = juce::jmax (std::abs (peakMax[(size_t) srcBin]), std::abs (peakMin[(size_t) srcBin]));
+            if (decayBlend > 0.01f)
+            {
+                const int neighbor = juce::jlimit (binStart, binEnd - 1, srcBin + (modeIndex == 0 ? 4 : -2));
+                const float nAmp = juce::jmax (std::abs (peakMax[(size_t) neighbor]), std::abs (peakMin[(size_t) neighbor]));
+                peakAmp = peakAmp * (1.0f - decayBlend) + juce::jmax (peakAmp, nAmp) * decayBlend;
+            }
+
+            // Curva SWELL
+            const float expGain = (std::exp (k * t) - 1.0f) / denom;
+            float envGain = (modeIndex == 0) ? expGain : ((1.0f - swellNorm) + swellNorm * expGain);
+
+            // Modulación TREMOLO
+            if (tremCount > 0)
+            {
+                const float tremPhase = std::fmod (t * (float) tremCount, 1.0f);
+                envGain *= 0.15f + 0.85f * 0.5f * (1.0f - std::cos (juce::MathConstants<float>::twoPi * tremPhase));
+            }
+
+            const float amp = juce::jlimit (0.0f, 1.0f, peakAmp * envGain) * halfH;
+            const float px = b.getX() + (float) x + 0.5f;
+            g.drawLine (px, midY - amp, px, midY + amp, 1.0f);
+        }
+
+        // ---- área fuera de la selección, sombreada
+        g.setColour (juce::Colour (0xff0D0D0D).withAlpha (0.72f));
         g.fillRect (b.getX(), b.getY(), xs - b.getX(), b.getHeight());
         g.fillRect (xe, b.getY(), b.getRight() - xe, b.getHeight());
 
@@ -858,8 +451,8 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         if (playhead >= 0.0f)
         {
             const float px = xs + playhead * (xe - xs);
-            g.setColour (th.text.withAlpha (0.90f));
-            g.drawLine (px, b.getY() + topPad * 0.5f, px, b.getBottom(), 1.5f * sc);
+            g.setColour (th.text.withAlpha (0.95f));
+            g.drawLine (px, b.getY() + topPad * 0.5f, px, b.getBottom(), 1.8f * sc);
         }
 
         // ---- rótulo
@@ -867,12 +460,801 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         g.setFont (Fonts::mono (10.5f * sc, true));
         g.drawText ("SAMPLE  |  " + juce::String (sampleSeconds, 2) + " s  |  SEL "
                         + juce::String (sampleSeconds * (double) (trimEnd - trimStart), 2) + " s",
-                    juce::Rectangle<float> (b.getX() + 10.0f * sc, b.getY() + 6.0f * sc, 230.0f * sc, 14.0f * sc),
+                    juce::Rectangle<float> (b.getX() + 10.0f * sc, b.getY() + 6.0f * sc, 250.0f * sc, 14.0f * sc),
                     juce::Justification::centredLeft, false);
     }
 
-    g.setColour (th.track);
-    g.drawRoundedRectangle (b.reduced (0.5f), corner, 1.0f);
+    if (fileDragOver)
+    {
+        g.setColour (th.accent.withAlpha (0.14f));
+        g.fillAll();
+    }
+
+    g.setColour (fileDragOver ? th.accent : juce::Colours::black);
+    g.drawRoundedRectangle (b.reduced (0.5f), corner, fileDragOver ? 2.0f : 1.5f);
+}
+
+//==============================================================================
+// KnobComponent
+//==============================================================================
+namespace
+{
+    juce::String formatValue (KnobComponent::Format f, double v)
+    {
+        switch (f)
+        {
+            case KnobComponent::Format::Seconds:
+                return v < 1.0 ? juce::String (juce::roundToInt (v * 1000.0)) + " ms"
+                               : juce::String (v, 2) + " s";
+            case KnobComponent::Format::Percent:
+                return juce::String (v, 1) + " %";
+            case KnobComponent::Format::Hertz:
+                return v >= 1000.0 ? juce::String (v / 1000.0, 2) + " kHz"
+                                   : juce::String (juce::roundToInt (v)) + " Hz";
+        }
+        return {};
+    }
+
+    double parseValue (KnobComponent::Format f, const juce::String& text)
+    {
+        const auto t = text.trim().toLowerCase();
+        double n = t.getDoubleValue();
+
+        if (f == KnobComponent::Format::Seconds && t.endsWith ("ms"))
+            n /= 1000.0;
+        else if (f == KnobComponent::Format::Hertz && t.contains ("k"))
+            n *= 1000.0;
+
+        return n;
+    }
+}
+
+KnobComponent::KnobComponent (juce::AudioProcessorValueTreeState& apvts,
+                              const juce::String& paramID,
+                              const juce::String& titleText,
+                              Format format)
+    : title (titleText)
+{
+    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    slider.setRotaryParameters ({ juce::MathConstants<float>::pi * 1.25f,
+                                  juce::MathConstants<float>::pi * 2.75f,
+                                  true });
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 20);
+
+    // Shift = ajuste fino (modo velocidad); doble clic = valor por defecto
+    slider.setVelocityBasedMode (false);
+    slider.setVelocityModeParameters (1.0, 1, 0.0, true, juce::ModifierKeys::shiftModifier);
+
+    addAndMakeVisible (slider);
+
+    attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramID, slider);
+
+    // Después del attachment: éste reescribe las funciones de texto del slider
+    slider.textFromValueFunction = [format] (double v) { return formatValue (format, v); };
+    slider.valueFromTextFunction = [format] (const juce::String& s) { return parseValue (format, s); };
+
+    if (auto* p = apvts.getParameter (paramID))
+        slider.setDoubleClickReturnValue (true, (double) p->convertFrom0to1 (p->getDefaultValue()));
+
+    slider.updateText();
+}
+
+void KnobComponent::paint (juce::Graphics& g)
+{
+    const auto& th = themeOf (*this);
+    const bool withStroke = hasBgImageOf (*this);
+    const float h = (float) getHeight();
+
+    drawBrutalistText (g,
+                       title,
+                       juce::Rectangle<float> (0.0f, 0.0f, (float) getWidth(), h * 0.16f),
+                       Fonts::ui (juce::jmax (10.0f, h * 0.10f), true).withExtraKerningFactor (0.14f),
+                       withStroke ? th.text : th.textDim,
+                       juce::Justification::centred,
+                       withStroke,
+                       h / 126.0f);
+}
+
+void KnobComponent::resized()
+{
+    const int titleH = juce::roundToInt ((float) getHeight() * 0.16f);
+    const int textH  = juce::jmax (16, juce::roundToInt ((float) getHeight() * 0.17f));
+
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, juce::roundToInt ((float) getWidth() * 0.8f), textH);
+    slider.setBounds (0, titleH, getWidth(), getHeight() - titleH);
+}
+
+//==============================================================================
+// Presets de interfaz (solo escriben parámetros del APVTS)
+//==============================================================================
+namespace
+{
+    struct Preset { const char* name; float decay, swell, filter, mix; int sync; };
+
+    constexpr Preset presets[] =
+    {
+        { "Init",         2.0f, 60.0f,  8000.0f, 35.0f, 1 },
+        { "Vocal Swell",  3.0f, 70.0f,  6000.0f, 40.0f, 2 },
+        { "Short Riser",  1.2f, 45.0f, 12000.0f, 30.0f, 0 },
+        { "Dreamy Wash",  5.5f, 80.0f,  4500.0f, 55.0f, 3 },
+        { "Hard Pull",    1.8f, 90.0f, 10000.0f, 45.0f, 1 }
+    };
+
+    const juce::Identifier themeIndexId   ("themeIndex");
+    const juce::Identifier customAccentId ("customAccent");
+    const juce::Identifier bgImagePathId  ("bgImagePath");
+
+    // ColourSelector que notifica cada cambio de color en vivo
+    class AccentPicker : public juce::ColourSelector,
+                         private juce::ChangeListener
+    {
+    public:
+        AccentPicker (juce::Colour initial, const Theme& theme, std::function<void (juce::Colour)> onColourChanged)
+            : juce::ColourSelector (juce::ColourSelector::showColourAtTop
+                                        | juce::ColourSelector::showSliders
+                                        | juce::ColourSelector::showColourspace, 4, 7),
+              callback (std::move (onColourChanged))
+        {
+            setColour (juce::ColourSelector::backgroundColourId, theme.panel);
+            setColour (juce::ColourSelector::labelTextColourId,  theme.text);
+            setCurrentColour (initial, juce::dontSendNotification);
+            addChangeListener (this);
+            setSize (250, 300);
+        }
+
+        ~AccentPicker() override { removeChangeListener (this); }
+
+    private:
+        void changeListenerCallback (juce::ChangeBroadcaster*) override
+        {
+            if (callback)
+                callback (getCurrentColour());
+        }
+
+        std::function<void (juce::Colour)> callback;
+    };
+}
+
+//==============================================================================
+// BackVerbAudioProcessorEditor
+//==============================================================================
+BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcessor& p)
+    : AudioProcessorEditor (&p),
+      processorRef (p),
+      apvts (p.apvts),
+      decayKnob  (p.apvts, BackVerb::ParamID::decay,  "DECAY",  KnobComponent::Format::Seconds),
+      swellKnob  (p.apvts, BackVerb::ParamID::swell,  "SWELL",  KnobComponent::Format::Percent),
+      filterKnob (p.apvts, BackVerb::ParamID::filter, "FILTER", KnobComponent::Format::Hertz),
+      mixKnob    (p.apvts, BackVerb::ParamID::mix,    "MIX",    KnobComponent::Format::Percent)
+{
+    setLookAndFeel (&laf);
+    laf.setTheme (computeTheme());   // tema guardado en el estado (por defecto: Street Lime)
+
+    // Restaurar imagen de fondo personalizada si existe en el estado
+    const auto savedBgPath = apvts.state.getProperty (bgImagePathId, juce::String()).toString();
+    if (savedBgPath.isNotEmpty())
+        loadBackgroundImage (juce::File (savedBgPath), false);
+
+    // ---- cabecera: interruptor dual REVERSE / STUTTER + subdivisiones 1/8, 1/16, 1/32
+    for (auto* btn : { &modeReverseBtn, &modeStutterBtn })
+    {
+        btn->setClickingTogglesState (true);
+        btn->setRadioGroupId (1002);
+        btn->getProperties().set ("compact", true);
+        addAndMakeVisible (*btn);
+    }
+    modeReverseBtn.onClick = [this]
+    {
+        if (modeReverseBtn.getToggleState() && modeAttachment != nullptr)
+            modeAttachment->setValueAsCompleteGesture (0.0f);
+    };
+    modeStutterBtn.onClick = [this]
+    {
+        if (modeStutterBtn.getToggleState() && modeAttachment != nullptr)
+            modeAttachment->setValueAsCompleteGesture (1.0f);
+    };
+
+    static const char* stutterNames[3] = { "1/8", "1/16", "1/32" };
+    for (size_t i = 0; i < stutterButtons.size(); ++i)
+    {
+        auto& btn = stutterButtons[i];
+        btn.setButtonText (stutterNames[i]);
+        btn.setClickingTogglesState (true);
+        btn.setRadioGroupId (1003);
+        btn.getProperties().set ("compact", true);
+        btn.onClick = [this, i]
+        {
+            if (stutterButtons[i].getToggleState() && stutterAttachment != nullptr)
+                stutterAttachment->setValueAsCompleteGesture ((float) i);
+        };
+        addAndMakeVisible (btn);
+    }
+
+    for (int i = 0; i < (int) std::size (presets); ++i)
+        presetBox.addItem (presets[(size_t) i].name, i + 1);
+    presetBox.setSelectedId (1, juce::dontSendNotification);
+    presetBox.onChange = [this] { applyPreset (presetBox.getSelectedId() - 1); };
+    addAndMakeVisible (presetBox);
+
+    addAndMakeVisible (bypassButton);
+    bypassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, BackVerb::ParamID::bypass, bypassButton);
+
+    addAndMakeVisible (paletteButton);
+    paletteButton.onClick = [this] { showThemeMenu(); };
+
+    // ---- visualizador
+    addAndMakeVisible (display);
+
+    // ---- barra superior del visualizador: REC / LOAD / PLAY / DRAG WAV
+    display.onTrimChanged = [this] (float start, float end) { processorRef.setTrim (start, end); };
+    display.onFileDropped = [this] (const juce::File& file) { loadSampleFile (file); };
+
+    for (auto* b : { &recButton, &loadButton, &playButton })
+    {
+        b->getProperties().set ("compact", true);
+        addAndMakeVisible (*b);
+    }
+    recButton.getProperties().set ("record", true);
+
+    recButton.onClick  = [this] { toggleRecording(); };
+    loadButton.onClick = [this] { launchFileChooser(); };
+    playButton.onClick = [this] { togglePreview(); };
+
+    dragButton.renderFile = [this] { return processorRef.renderTrimmedToTempFile(); };
+    addAndMakeVisible (dragButton);
+
+    // ---- pastillas de duración (TRANSITION)
+    static const char* syncNames[4] = { "1/2", "1 BAR", "2 BARS", "4 BARS" };
+    for (size_t i = 0; i < syncButtons.size(); ++i)
+    {
+        auto& btn = syncButtons[i];
+        btn.setButtonText (syncNames[i]);
+        btn.setClickingTogglesState (true);
+        btn.setRadioGroupId (1001);
+        btn.onClick = [this, i]
+        {
+            if (syncButtons[i].getToggleState() && syncAttachment != nullptr)
+                syncAttachment->setValueAsCompleteGesture ((float) i);
+        };
+        addAndMakeVisible (btn);
+    }
+
+    // ---- pastillas de TREMOLO (OFF, 1/8, 1/16, 1/32)
+    static const char* tremNames[4] = { "OFF", "1/8", "1/16", "1/32" };
+    for (size_t i = 0; i < tremoloButtons.size(); ++i)
+    {
+        auto& btn = tremoloButtons[i];
+        btn.setButtonText (tremNames[i]);
+        btn.setClickingTogglesState (true);
+        btn.setRadioGroupId (1004);
+        btn.onClick = [this, i]
+        {
+            if (tremoloButtons[i].getToggleState() && tremoloAttachment != nullptr)
+                tremoloAttachment->setValueAsCompleteGesture ((float) i);
+        };
+        addAndMakeVisible (btn);
+    }
+
+    // ---- attachments hacia UI + visualizador
+    syncAttachment = std::make_unique<juce::ParameterAttachment> (
+        *apvts.getParameter (BackVerb::ParamID::sync),
+        [this] (float v)
+        {
+            const int idx = juce::jlimit (0, 3, juce::roundToInt (v));
+            syncButtons[(size_t) idx].setToggleState (true, juce::dontSendNotification);
+            display.setSyncIndex (idx);
+        });
+    syncAttachment->sendInitialUpdate();
+
+    swellAttachment = std::make_unique<juce::ParameterAttachment> (
+        *apvts.getParameter (BackVerb::ParamID::swell),
+        [this] (float v) { display.setSwell (v); });
+    swellAttachment->sendInitialUpdate();
+
+    decayAttachment = std::make_unique<juce::ParameterAttachment> (
+        *apvts.getParameter (BackVerb::ParamID::decay),
+        [this] (float v) { display.setDecay (v); });
+    decayAttachment->sendInitialUpdate();
+
+    modeAttachment = std::make_unique<juce::ParameterAttachment> (
+        *apvts.getParameter (BackVerb::ParamID::mode),
+        [this] (float v)
+        {
+            const int idx = juce::jlimit (0, 1, juce::roundToInt (v));
+            modeReverseBtn.setToggleState (idx == 0, juce::dontSendNotification);
+            modeStutterBtn.setToggleState (idx == 1, juce::dontSendNotification);
+            display.setMode (idx);
+            updateModeControlVisuals();
+        });
+    modeAttachment->sendInitialUpdate();
+
+    stutterAttachment = std::make_unique<juce::ParameterAttachment> (
+        *apvts.getParameter (BackVerb::ParamID::stutterRate),
+        [this] (float v)
+        {
+            const int idx = juce::jlimit (0, 2, juce::roundToInt (v));
+            stutterButtons[(size_t) idx].setToggleState (true, juce::dontSendNotification);
+            display.setStutterRate (idx);
+        });
+    stutterAttachment->sendInitialUpdate();
+
+    tremoloAttachment = std::make_unique<juce::ParameterAttachment> (
+        *apvts.getParameter (BackVerb::ParamID::tremolo),
+        [this] (float v)
+        {
+            const int idx = juce::jlimit (0, 3, juce::roundToInt (v));
+            tremoloButtons[(size_t) idx].setToggleState (true, juce::dontSendNotification);
+            display.setTremolo (idx);
+        });
+    tremoloAttachment->sendInitialUpdate();
+
+    // ---- perillas
+    addAndMakeVisible (decayKnob);
+    addAndMakeVisible (swellKnob);
+    addAndMakeVisible (filterKnob);
+    addAndMakeVisible (mixKnob);
+
+    apvts.state.addListener (this);   // restaura tema e imagen si el host recarga el estado
+
+    refreshSampleDisplay();           // si el editor se reabre con un sample ya cargado
+    startTimerHz (30);
+
+    // ---- ventana redimensionable manteniendo 700x480
+    setResizable (true, true);
+    setResizeLimits (560, 384, 1400, 960);
+    getConstrainer()->setFixedAspectRatio (700.0 / 480.0);
+    setSize (700, 480);
+}
+
+BackVerbAudioProcessorEditor::~BackVerbAudioProcessorEditor()
+{
+    stopTimer();
+    apvts.state.removeListener (this);
+    cancelPendingUpdate();
+    setLookAndFeel (nullptr);
+}
+
+void BackVerbAudioProcessorEditor::updateModeControlVisuals()
+{
+    const bool isStutter = modeStutterBtn.getToggleState();
+    for (auto& btn : stutterButtons)
+    {
+        btn.setEnabled (isStutter);
+        btn.setAlpha (isStutter ? 1.0f : 0.42f);
+    }
+}
+
+void BackVerbAudioProcessorEditor::applyPreset (int index)
+{
+    if (index < 0 || index >= (int) std::size (presets))
+        return;
+
+    const auto& pr = presets[(size_t) index];
+
+    auto setParam = [this] (const char* id, float value)
+    {
+        if (auto* p = apvts.getParameter (id))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+            p->endChangeGesture();
+        }
+    };
+
+    setParam (BackVerb::ParamID::decay,  pr.decay);
+    setParam (BackVerb::ParamID::swell,  pr.swell);
+    setParam (BackVerb::ParamID::filter, pr.filter);
+    setParam (BackVerb::ParamID::mix,    pr.mix);
+    setParam (BackVerb::ParamID::sync,   (float) pr.sync);
+}
+
+//==============================================================================
+void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
+{
+    const float s = uiScale;
+    const auto& th = laf.getTheme();
+    const bool hasBg = bgImage.isValid();
+
+    g.fillAll (th.background);
+
+    // Imagen de fondo personalizada cubriendo el plugin sin deformar proporciones (cover crop)
+    if (hasBg)
+    {
+        const float w  = (float) getWidth();
+        const float h  = (float) getHeight();
+        const float iw = (float) bgImage.getWidth();
+        const float ih = (float) bgImage.getHeight();
+        const float scale = juce::jmax (w / juce::jmax (1.0f, iw), h / juce::jmax (1.0f, ih));
+        const float dw = iw * scale;
+        const float dh = ih * scale;
+
+        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        g.drawImage (bgImage,
+                     (w - dw) * 0.5f, (h - dh) * 0.5f, dw, dh,
+                     0, 0, bgImage.getWidth(), bgImage.getHeight());
+    }
+
+    for (auto* r : { &headerPanel, &displayPanel, &syncPanel, &knobPanel })
+        laf.drawPanel (g, *r, s);
+
+    // ---- logo (barras de amplitud creciente) + título BACKVERB
+    {
+        const float bw = 3.0f * s, gap = 1.4f * s;
+        const float logoH = 22.0f * s;
+        const float x0 = 26.0f * s;
+        const float yBottom = headerPanel.getCentreY() + logoH * 0.5f;
+        static constexpr float fr[5] = { 0.22f, 0.38f, 0.58f, 0.80f, 1.00f };
+
+        for (int i = 0; i < 5; ++i)
+        {
+            const float bh = logoH * fr[i];
+            const auto barR = juce::Rectangle<float> (x0 + (float) i * (bw + gap), yBottom - bh, bw, bh);
+            if (hasBg)
+            {
+                g.setColour (juce::Colours::black);
+                g.fillRoundedRectangle (barR.expanded (1.0f), bw * 0.5f);
+            }
+            g.setColour (th.accent.withAlpha (0.45f + 0.55f * (float) i / 4.0f));
+            g.fillRoundedRectangle (barR, bw * 0.5f);
+        }
+
+        drawBrutalistText (g,
+                           "BACKVERB",
+                           juce::Rectangle<float> (53.0f * s, headerPanel.getY(), 114.0f * s, headerPanel.getHeight()),
+                           juce::Font (juce::FontOptions (17.5f * s, juce::Font::bold).withKerningFactor (0.12f)),
+                           th.text,
+                           juce::Justification::centredLeft,
+                           hasBg,
+                           s);
+    }
+
+    // ---- etiquetas de la sección TRANSITION y TREMOLO
+    const auto labelFont = juce::Font (juce::FontOptions (11.5f * s, juce::Font::bold).withKerningFactor (0.14f));
+    const auto labelCol  = hasBg ? th.text : th.textDim;
+
+    drawBrutalistText (g,
+                       "TRANSITION",
+                       juce::Rectangle<float> (30.0f * s, 238.0f * s, 108.0f * s, 28.0f * s),
+                       labelFont, labelCol, juce::Justification::centredLeft, hasBg, s);
+
+    drawBrutalistText (g,
+                       "TREMOLO",
+                       juce::Rectangle<float> (30.0f * s, 276.0f * s, 108.0f * s, 28.0f * s),
+                       labelFont, labelCol, juce::Justification::centredLeft, hasBg, s);
+}
+
+void BackVerbAudioProcessorEditor::resized()
+{
+    uiScale = (float) getWidth() / 700.0f;
+    const float s = uiScale;
+
+    auto R = [s] (float x, float y, float w, float h)
+    {
+        return juce::Rectangle<float> (x * s, y * s, w * s, h * s);
+    };
+
+    headerPanel  = R (16.0f,  14.0f, 668.0f,  52.0f);
+    displayPanel = R (16.0f,  76.0f, 668.0f, 144.0f);
+    syncPanel    = R (16.0f, 230.0f, 668.0f,  84.0f);
+    knobPanel    = R (16.0f, 324.0f, 668.0f, 142.0f);
+
+    // cabecera: logo/título | REVERSE/STUTTER + 1/8..1/32 | presets | paleta | bypass
+    modeReverseBtn.setBounds (R (168.0f, 26.0f, 64.0f, 28.0f).toNearestInt());
+    modeStutterBtn.setBounds (R (234.0f, 26.0f, 64.0f, 28.0f).toNearestInt());
+
+    for (size_t i = 0; i < stutterButtons.size(); ++i)
+        stutterButtons[i].setBounds (R (304.0f + (float) i * 34.0f, 26.0f, 32.0f, 28.0f).toNearestInt());
+
+    presetBox.setBounds     (R (412.0f, 26.0f, 130.0f, 28.0f).toNearestInt());
+    paletteButton.setBounds (R (548.0f, 26.0f,  28.0f, 28.0f).toNearestInt());
+    bypassButton.setBounds  (R (582.0f, 26.0f,  92.0f, 28.0f).toNearestInt());
+
+    // barra de sample (dentro de la franja superior del visualizador)
+    recButton.setBounds  (R (450.0f, 90.0f, 40.0f, 20.0f).toNearestInt());
+    loadButton.setBounds (R (496.0f, 90.0f, 44.0f, 20.0f).toNearestInt());
+    playButton.setBounds (R (546.0f, 90.0f, 44.0f, 20.0f).toNearestInt());
+    dragButton.setBounds (R (596.0f, 90.0f, 72.0f, 20.0f).toNearestInt());
+
+    // visualizador (128 px de alto en escala 1:1)
+    display.setBounds (R (24.0f, 84.0f, 652.0f, 128.0f).toNearestInt());
+
+    // fila 1: pastillas de duración TRANSITION
+    for (size_t i = 0; i < syncButtons.size(); ++i)
+        syncButtons[i].setBounds (R (144.0f + (float) i * 133.0f, 238.0f, 126.0f, 28.0f).toNearestInt());
+
+    // fila 2: pastillas de modulación TREMOLO
+    for (size_t i = 0; i < tremoloButtons.size(); ++i)
+        tremoloButtons[i].setBounds (R (144.0f + (float) i * 133.0f, 276.0f, 126.0f, 28.0f).toNearestInt());
+
+    // fila de perillas
+    KnobComponent* knobs[4] = { &decayKnob, &swellKnob, &filterKnob, &mixKnob };
+    for (int i = 0; i < 4; ++i)
+        knobs[i]->setBounds (R (16.0f + (float) i * 167.0f + 10.0f, 332.0f, 147.0f, 126.0f).toNearestInt());
+}
+
+//==============================================================================
+// PaletteButton: ícono de paleta de pintura dibujado en vectores
+//==============================================================================
+void PaletteButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
+{
+    const auto& th = themeOf (*this);
+
+    auto r = getLocalBounds().toFloat().reduced (1.5f);
+    const float corner = r.getHeight() * 0.30f;
+
+    g.setColour (juce::Colours::black);
+    g.fillRoundedRectangle (r.translated (1.8f, 1.8f), corner);
+
+    g.setColour (highlighted || down ? th.raised.brighter (0.12f) : th.raised);
+    g.fillRoundedRectangle (r, corner);
+    g.setColour (highlighted || down ? th.accent : juce::Colours::black);
+    g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.6f);
+
+    // cuerpo de la paleta + agujero del pulgar
+    const auto icon = r.reduced (r.getHeight() * 0.22f);
+    const auto c = icon.getCentre();
+    const float rad = icon.getWidth() * 0.5f;
+
+    g.setColour (th.text);
+    g.drawEllipse (icon, 1.5f);
+    g.drawEllipse (juce::Rectangle<float> (rad * 0.50f, rad * 0.50f)
+                       .withCentre ({ c.x + rad * 0.45f, c.y + rad * 0.55f }), 1.3f);
+
+    // gotas de color
+    const juce::Colour dots[4] = { th.accent, th.text, th.bypassLed, th.textDim };
+    const juce::Point<float> offs[4] = { { -0.52f, 0.10f }, { -0.30f, -0.44f }, { 0.15f, -0.54f }, { 0.54f, -0.14f } };
+    const float pr = rad * 0.17f;
+
+    for (int i = 0; i < 4; ++i)
+    {
+        g.setColour (dots[i]);
+        g.fillEllipse (c.x + offs[i].x * rad - pr, c.y + offs[i].y * rad - pr, pr * 2.0f, pr * 2.0f);
+    }
+}
+
+//==============================================================================
+// Temas de color y Custom Skin (estado persistente en apvts.state)
+//==============================================================================
+Theme BackVerbAudioProcessorEditor::computeTheme() const
+{
+    const int index = juce::jlimit (0, Theme::numPresets - 1, (int) apvts.state.getProperty (themeIndexId, 0));
+    auto theme = Theme::preset (index);
+
+    const auto hex = apvts.state.getProperty (customAccentId, juce::String()).toString();
+    if (hex.isNotEmpty())
+        theme = theme.withAccent (juce::Colour::fromString (hex));
+
+    return theme;
+}
+
+void BackVerbAudioProcessorEditor::applyTheme (const Theme& newTheme)
+{
+    const auto& current = laf.getTheme();
+    if (newTheme == current)
+        return;
+
+    const bool accentOnly = newTheme.sameSurfaces (current);
+    laf.setTheme (newTheme);
+
+    if (accentOnly)
+        repaint();
+    else
+        sendLookAndFeelChange();
+}
+
+void BackVerbAudioProcessorEditor::selectThemePreset (int index)
+{
+    apvts.state.setProperty (themeIndexId, juce::jlimit (0, Theme::numPresets - 1, index), nullptr);
+    apvts.state.removeProperty (customAccentId, nullptr);
+    applyTheme (computeTheme());
+}
+
+void BackVerbAudioProcessorEditor::setCustomAccent (juce::Colour newAccent)
+{
+    apvts.state.setProperty (customAccentId, newAccent.withAlpha (1.0f).toString(), nullptr);
+    applyTheme (computeTheme());
+}
+
+juce::Colour BackVerbAudioProcessorEditor::extractVibrantColour (const juce::Image& image)
+{
+    if (! image.isValid())
+        return juce::Colour (0xffBDFB04);
+
+    constexpr int numBins = 24;
+    double binWeight[numBins] = {};
+    double binR[numBins] = {};
+    double binG[numBins] = {};
+    double binB[numBins] = {};
+
+    const int w = image.getWidth();
+    const int h = image.getHeight();
+    const int stepX = juce::jmax (1, w / 64);
+    const int stepY = juce::jmax (1, h / 64);
+
+    juce::Image::BitmapData bmp (image, juce::Image::BitmapData::readOnly);
+
+    for (int y = 0; y < h; y += stepY)
+    {
+        for (int x = 0; x < w; x += stepX)
+        {
+            const auto c = bmp.getPixelColour (x, y);
+            const float sat = c.getSaturation();
+            const float bri = c.getBrightness();
+
+            if (sat < 0.22f || bri < 0.18f || bri > 0.98f)
+                continue;
+
+            const float score = sat * sat * (1.0f - std::abs (bri - 0.65f));
+            const int bin = juce::jlimit (0, numBins - 1, (int) (c.getHue() * (float) numBins));
+
+            binWeight[bin] += (double) score;
+            binR[bin] += (double) c.getFloatRed()   * (double) score;
+            binG[bin] += (double) c.getFloatGreen() * (double) score;
+            binB[bin] += (double) c.getFloatBlue()  * (double) score;
+        }
+    }
+
+    int bestBin = -1;
+    double bestWeight = 0.0;
+    for (int i = 0; i < numBins; ++i)
+    {
+        if (binWeight[i] > bestWeight)
+        {
+            bestWeight = binWeight[i];
+            bestBin = i;
+        }
+    }
+
+    if (bestBin < 0 || bestWeight <= 0.0)
+        return juce::Colour (0xffBDFB04);
+
+    const float r = (float) (binR[bestBin] / bestWeight);
+    const float g = (float) (binG[bestBin] / bestWeight);
+    const float b = (float) (binB[bestBin] / bestWeight);
+    auto col = juce::Colour::fromFloatRGBA (r, g, b, 1.0f);
+
+    // Asegura brillo y saturación vivos para lectura neo-brutalista
+    return col.withSaturation (juce::jmax (0.65f, col.getSaturation()))
+              .withBrightness (juce::jlimit (0.55f, 0.96f, col.getBrightness()));
+}
+
+void BackVerbAudioProcessorEditor::launchBackgroundImageChooser()
+{
+    fileChooser = std::make_unique<juce::FileChooser> ("Cargar Imagen de Fondo", juce::File(), "*.png;*.jpg;*.jpeg");
+
+    juce::Component::SafePointer<BackVerbAudioProcessorEditor> safe (this);
+    fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [safe] (const juce::FileChooser& chooser)
+                              {
+                                  const auto file = chooser.getResult();
+                                  if (safe != nullptr && file.existsAsFile())
+                                      safe->loadBackgroundImage (file, true);
+                              });
+}
+
+void BackVerbAudioProcessorEditor::loadBackgroundImage (const juce::File& file, bool saveToState)
+{
+    if (! file.existsAsFile())
+        return;
+
+    auto loaded = juce::ImageFileFormat::loadFrom (file);
+    if (! loaded.isValid())
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                "BackVerb",
+                                                "No se pudo cargar la imagen (.png, .jpg, .jpeg).");
+        return;
+    }
+
+    bgImage = loaded;
+    laf.setHasBackgroundImage (true);
+
+    if (saveToState)
+        apvts.state.setProperty (bgImagePathId, file.getFullPathName(), nullptr);
+
+    sendLookAndFeelChange();
+    repaint();
+}
+
+void BackVerbAudioProcessorEditor::clearBackgroundImage()
+{
+    bgImage = {};
+    laf.setHasBackgroundImage (false);
+    apvts.state.removeProperty (bgImagePathId, nullptr);
+    sendLookAndFeelChange();
+    repaint();
+}
+
+void BackVerbAudioProcessorEditor::applyAutoColorFromImage()
+{
+    if (! bgImage.isValid())
+        return;
+
+    setCustomAccent (extractVibrantColour (bgImage));
+}
+
+void BackVerbAudioProcessorEditor::showThemeMenu()
+{
+    const bool hasCustom = apvts.state.getProperty (customAccentId, juce::String()).toString().isNotEmpty();
+    const int current = juce::jlimit (0, Theme::numPresets - 1, (int) apvts.state.getProperty (themeIndexId, 0));
+    const bool hasBg = bgImage.isValid();
+
+    juce::PopupMenu menu;
+    for (int i = 0; i < Theme::numPresets; ++i)
+        menu.addColouredItem (i + 1, Theme::presetName (i), Theme::preset (i).accent, true, ! hasCustom && i == current);
+
+    menu.addSeparator();
+    menu.addItem (100, "Color Personalizado...", true, hasCustom);
+    menu.addSeparator();
+    menu.addItem (200, "Cargar Imagen de Fondo...", true, false);
+    menu.addItem (201, "Quitar Imagen de Fondo", hasBg, false);
+    menu.addItem (202, "Auto-Color desde Imagen", hasBg, false);
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&paletteButton),
+                        [safe = juce::Component::SafePointer<BackVerbAudioProcessorEditor> (this)] (int result)
+                        {
+                            if (safe == nullptr || result == 0)
+                                return;
+
+                            if (result == 100)
+                                safe->showAccentPicker();
+                            else if (result == 200)
+                                safe->launchBackgroundImageChooser();
+                            else if (result == 201)
+                                safe->clearBackgroundImage();
+                            else if (result == 202)
+                                safe->applyAutoColorFromImage();
+                            else
+                                safe->selectThemePreset (result - 1);
+                        });
+}
+
+void BackVerbAudioProcessorEditor::showAccentPicker()
+{
+    auto picker = std::make_unique<AccentPicker> (
+        laf.getTheme().accent, laf.getTheme(),
+        [safe = juce::Component::SafePointer<BackVerbAudioProcessorEditor> (this)] (juce::Colour c)
+        {
+            if (safe != nullptr)
+                safe->setCustomAccent (c);
+        });
+
+    juce::CallOutBox::launchAsynchronously (std::move (picker), paletteButton.getBounds(), this);
+}
+
+// Cambios del estado (p. ej. el DAW recarga el proyecto): reaplicar el tema e imagen en el hilo de mensajes
+void BackVerbAudioProcessorEditor::valueTreePropertyChanged (juce::ValueTree& tree, const juce::Identifier& property)
+{
+    if (tree == apvts.state && (property == themeIndexId || property == customAccentId || property == bgImagePathId))
+        triggerAsyncUpdate();
+}
+
+void BackVerbAudioProcessorEditor::valueTreeRedirected (juce::ValueTree&)
+{
+    triggerAsyncUpdate();
+}
+
+void BackVerbAudioProcessorEditor::handleAsyncUpdate()
+{
+    applyTheme (computeTheme());
+
+    const auto path = apvts.state.getProperty (bgImagePathId, juce::String()).toString();
+    if (path.isEmpty())
+    {
+        if (bgImage.isValid())
+        {
+            bgImage = {};
+            laf.setHasBackgroundImage (false);
+            sendLookAndFeelChange();
+            repaint();
+        }
+    }
+    else
+    {
+        const juce::File f (path);
+        if (f.existsAsFile())
+            loadBackgroundImage (f, false);
+    }
 }
 
 //==============================================================================
@@ -886,10 +1268,13 @@ void DragWavButton::paint (juce::Graphics& g)
     const float corner = r.getHeight() * 0.5f;
     const bool active = isEnabled() && (isMouseOver() || dragStarted);
 
+    g.setColour (juce::Colours::black);
+    g.fillRoundedRectangle (r.translated (1.5f, 1.5f), corner);
+
     g.setColour (active ? th.raised.brighter (0.12f) : th.raised);
     g.fillRoundedRectangle (r, corner);
-    g.setColour (isEnabled() ? th.accent : th.border);
-    g.drawRoundedRectangle (r.reduced (0.5f), corner, active ? 1.6f : 1.0f);
+    g.setColour (isEnabled() ? th.accent : juce::Colours::black);
+    g.drawRoundedRectangle (r.reduced (0.5f), corner, active ? 1.8f : 1.4f);
 
     // asa de arrastre (2 x 3 puntos)
     const float dotR = r.getHeight() * 0.065f;
@@ -918,7 +1303,7 @@ void DragWavButton::mouseDrag (const juce::MouseEvent& e)
 
     dragStarted = true;
 
-    // Render offline al soltar el arrastre: Reverb -> Inversión -> SWELL -> Filtro -> MIX
+    // Render offline al soltar el arrastre: Reverb -> (Reverse | Stutter) -> Swell -> Tremolo -> Filter -> Mix
     const auto file = renderFile();
     if (file.existsAsFile())
         juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
@@ -927,7 +1312,7 @@ void DragWavButton::mouseDrag (const juce::MouseEvent& e)
 }
 
 //==============================================================================
-// Sample (v2.0): REC, LOAD, PLAY y sincronización de la UI
+// Sample (v2.0 / v3.0): REC, LOAD, PLAY y sincronización de la UI
 //==============================================================================
 void BackVerbAudioProcessorEditor::refreshSampleDisplay()
 {
@@ -970,7 +1355,7 @@ void BackVerbAudioProcessorEditor::togglePreview()
 
 void BackVerbAudioProcessorEditor::launchFileChooser()
 {
-    fileChooser = std::make_unique<juce::FileChooser> ("Load audio sample", juce::File(), "*.wav;*.aif;*.aiff;*.mp3");
+    fileChooser = std::make_unique<juce::FileChooser> ("Load audio sample", juce::File(), "*.wav;*.aif;*.aiff;*.mp3;*.flac");
 
     juce::Component::SafePointer<BackVerbAudioProcessorEditor> safe (this);
     fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
