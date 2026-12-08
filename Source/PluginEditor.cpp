@@ -135,8 +135,8 @@ void ReverseEnvelopeDisplay::paintEmptyGrid (juce::Graphics& g)
     juce::Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (clip, juce::AffineTransform());
 
-    // Fondo negro puro (#0D0D0D) o semitransparente oscuro (alpha 0.78f) si hay skin activa
-    g.fillAll (hasBg ? juce::Colour (0xff0D0D0D).withAlpha (0.78f) : juce::Colour (0xff0D0D0D));
+    // Fondo negro sólido profundo (#0A0A0A, alpha 0.96f) sin dejar pasar el fondo detrás de la onda
+    g.fillAll (juce::Colour (0xff0A0A0A).withAlpha (hasBg ? 0.96f : 1.0f));
 
     // Rejilla cuadriculada limpia y vacía
     const float step = juce::jmax (12.0f, 16.0f * sc);
@@ -570,6 +570,8 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         return;
     }
 
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+
     const auto& th = themeOf (*this);
     const bool hasBg = hasBgImageOf (*this);
     const auto b = getLocalBounds().toFloat();
@@ -585,7 +587,8 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
     juce::Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (clip, juce::AffineTransform());
 
-    g.fillAll (hasBg ? juce::Colour (0xff0D0D0D).withAlpha (0.78f) : juce::Colour (0xff0D0D0D));
+    // Interior negro sólido profundo (#0A0A0A, alpha 0.96f) manteniendo el blur solo en el marco exterior
+    g.fillAll (juce::Colour (0xff0A0A0A).withAlpha (hasBg ? 0.96f : 1.0f));
 
     // Rejilla cuadriculada sutil de fondo
     const float gridStep = juce::jmax (12.0f, 16.0f * sc);
@@ -627,24 +630,106 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
     else
     {
         const int numBins = (int) peakMax.size();
-        const int w = (int) std::ceil (b.getWidth());
+        const float w = juce::jmax (1.0f, b.getWidth());
         const float span = viewSpan();
+        const float stepPx = juce::jmax (1.2f, 1.5f * sc);
 
-        // ---- 1) Onda original (tenue alpha 0.25 si effectOn=true; nítida en selección si effectOn=false)
-        for (int x = 0; x < w; ++x)
+        auto appendSmoothCurve = [] (juce::Path& path, const std::vector<juce::Point<float>>& pts, bool startNew)
         {
-            const float norm = viewStartNorm + ((float) x + 0.5f) / (float) juce::jmax (1, w) * span;
-            const int bin = juce::jlimit (0, numBins - 1, juce::roundToInt (norm * (float) (numBins - 1)));
-            const float top = midY - peakMax[(size_t) bin] * halfH;
-            const float bottom = midY - peakMin[(size_t) bin] * halfH;
-            const float px = b.getX() + (float) x + 0.5f;
+            if (pts.empty())
+                return;
 
-            const bool insideTrim = (norm >= trimStart && norm <= trimEnd);
-            g.setColour ((! effectOn && insideTrim) ? th.text.withAlpha (0.90f) : th.text.withAlpha (0.25f));
-            g.drawLine (px, top, px, juce::jmax (bottom, top + 1.0f), 1.0f);
+            if (startNew)
+                path.startNewSubPath (pts.front());
+            else
+                path.lineTo (pts.front());
+
+            if (pts.size() == 2)
+            {
+                path.lineTo (pts[1]);
+                return;
+            }
+
+            for (size_t i = 1; i + 1 < pts.size(); ++i)
+                path.quadraticTo (pts[i], (pts[i] + pts[i + 1]) * 0.5f);
+
+            if (pts.size() > 1)
+                path.lineTo (pts.back());
+        };
+
+        auto sampleMinMax = [&] (float normCenter, float normHalfStep, float& outMin, float& outMax)
+        {
+            const float loF = juce::jlimit (0.0f, 1.0f, normCenter - normHalfStep) * (float) (numBins - 1);
+            const float hiF = juce::jlimit (0.0f, 1.0f, normCenter + normHalfStep) * (float) (numBins - 1);
+
+            if (hiF - loF <= 1.2f)
+            {
+                const float fIdx = juce::jlimit (0.0f, (float) (numBins - 1), normCenter * (float) (numBins - 1));
+                const int i0 = juce::jlimit (0, numBins - 1, (int) fIdx);
+                const int i1 = juce::jlimit (0, numBins - 1, i0 + 1);
+                const float frac = fIdx - (float) i0;
+                outMin = peakMin[(size_t) i0] * (1.0f - frac) + peakMin[(size_t) i1] * frac;
+                outMax = peakMax[(size_t) i0] * (1.0f - frac) + peakMax[(size_t) i1] * frac;
+                return;
+            }
+
+            const int b0 = juce::jlimit (0, numBins - 1, (int) std::floor (loF));
+            const int b1 = juce::jlimit (b0, numBins - 1, (int) std::ceil (hiF));
+            float mn = 1.0f, mx = -1.0f;
+            for (int bi = b0; bi <= b1; ++bi)
+            {
+                mn = juce::jmin (mn, peakMin[(size_t) bi]);
+                mx = juce::jmax (mx, peakMax[(size_t) bi]);
+            }
+            outMin = mn;
+            outMax = mx;
+        };
+
+        // ---- 1) Onda original suavizada (curva vectorial continua con degradado suave al centro)
+        {
+            std::vector<juce::Point<float>> upperPts, lowerPts;
+            upperPts.reserve ((size_t) (w / stepPx) + 4);
+            lowerPts.reserve ((size_t) (w / stepPx) + 4);
+
+            const float normHalf = (stepPx * 0.5f / w) * span;
+            for (float x = 0.0f; x <= w; x += stepPx)
+            {
+                const float xc = juce::jmin (w, x);
+                const float norm = viewStartNorm + (xc / w) * span;
+                float mn = 0.0f, mx = 0.0f;
+                sampleMinMax (norm, normHalf, mn, mx);
+
+                const float px = b.getX() + xc;
+                upperPts.emplace_back (px, midY - mx * halfH);
+                lowerPts.emplace_back (px, midY - mn * halfH);
+                if (x >= w)
+                    break;
+            }
+
+            if (upperPts.size() >= 2)
+            {
+                juce::Path origUpper, origLower, origFill;
+                appendSmoothCurve (origUpper, upperPts, true);
+                appendSmoothCurve (origLower, lowerPts, true);
+                appendSmoothCurve (origFill,  upperPts, true);
+
+                std::vector<juce::Point<float>> revLower (lowerPts.rbegin(), lowerPts.rend());
+                appendSmoothCurve (origFill, revLower, false);
+                origFill.closeSubPath();
+
+                juce::ColourGradient origGrad (th.text.withAlpha (effectOn ? 0.14f : 0.34f), b.getCentreX(), midY - halfH,
+                                               th.text.withAlpha (effectOn ? 0.14f : 0.34f), b.getCentreX(), midY + halfH, false);
+                origGrad.addColour (0.5, th.text.withAlpha (0.03f));
+                g.setGradientFill (origGrad);
+                g.fillPath (origFill);
+
+                g.setColour (th.text.withAlpha (effectOn ? 0.34f : 0.88f));
+                g.strokePath (origUpper, juce::PathStrokeType (1.1f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.strokePath (origLower, juce::PathStrokeType (1.1f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
         }
 
-        // ---- 2) Superposición en vivo de la onda resultante procesada (solo cuando effectOn == true)
+        // ---- 2) Onda resultante procesada: curva vectorial continua + degradado suave + brillo neón equilibrado
         if (effectOn)
         {
             const int binStart = juce::jlimit (0, numBins - 1, juce::roundToInt (trimStart * (float) (numBins - 1)));
@@ -662,48 +747,111 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
             const int stutCount = stutterCycles[stutterRateIndex];
             const int tremCount = tremCycles[tremoloIndex];
 
-            g.setColour (th.accent.withAlpha (0.92f));
-            for (int x = 0; x < w; ++x)
+            const float xStart = juce::jmax (0.0f, normToX (trimStart));
+            const float xEnd   = juce::jmin (w,    normToX (trimEnd));
+
+            if (xEnd > xStart + 1.0f)
             {
-                const float norm = viewStartNorm + ((float) x + 0.5f) / (float) juce::jmax (1, w) * span;
-                if (norm < trimStart || norm > trimEnd)
-                    continue;
+                std::vector<juce::Point<float>> procUpperPts, procLowerPts;
+                procUpperPts.reserve ((size_t) ((xEnd - xStart) / stepPx) + 4);
+                procLowerPts.reserve ((size_t) ((xEnd - xStart) / stepPx) + 4);
 
-                const float t = juce::jlimit (0.0f, 1.0f, (norm - trimStart) / trimSpan);
+                const float srcStepBins = (stepPx / w) * (span / trimSpan) * (float) binSpan;
 
-                int srcBin = binStart;
-                if (modeIndex == 0)
+                for (float x = xStart; ; x += stepPx)
                 {
-                    const int revOffset = juce::jlimit (0, binSpan - 1, (int) ((1.0f - t) * (float) (binSpan - 1)));
-                    srcBin = binStart + revOffset;
+                    const float xc = juce::jmin (xEnd, x);
+                    const float norm = viewStartNorm + (xc / w) * span;
+                    const float t = juce::jlimit (0.0f, 1.0f, (norm - trimStart) / trimSpan);
+
+                    float fSrcBin = (float) binStart;
+                    if (modeIndex == 0)
+                    {
+                        fSrcBin = (float) binStart + (1.0f - t) * (float) (binSpan - 1);
+                    }
+                    else
+                    {
+                        const int sliceBins = juce::jmax (2, binSpan / stutCount);
+                        const float slicePhase = std::fmod (t * (float) stutCount, 1.0f);
+                        fSrcBin = (float) binStart + slicePhase * (float) (sliceBins - 1);
+                    }
+
+                    float peakAmp = 0.0f;
+                    if (srcStepBins <= 1.2f)
+                    {
+                        const int i0 = juce::jlimit (binStart, binEnd - 1, (int) fSrcBin);
+                        const int i1 = juce::jlimit (binStart, binEnd - 1, i0 + 1);
+                        const float frac = fSrcBin - (float) i0;
+                        const float a0 = juce::jmax (std::abs (peakMax[(size_t) i0]), std::abs (peakMin[(size_t) i0]));
+                        const float a1 = juce::jmax (std::abs (peakMax[(size_t) i1]), std::abs (peakMin[(size_t) i1]));
+                        peakAmp = a0 * (1.0f - frac) + a1 * frac;
+                    }
+                    else
+                    {
+                        const int halfWin = juce::jmax (1, (int) (srcStepBins * 0.45f));
+                        const int b0 = juce::jlimit (binStart, binEnd - 1, (int) fSrcBin - halfWin);
+                        const int b1 = juce::jlimit (b0, binEnd - 1, (int) fSrcBin + halfWin);
+                        for (int bi = b0; bi <= b1; ++bi)
+                            peakAmp = juce::jmax (peakAmp, juce::jmax (std::abs (peakMax[(size_t) bi]), std::abs (peakMin[(size_t) bi])));
+                    }
+
+                    if (decayBlend > 0.01f)
+                    {
+                        const int srcIdx = juce::jlimit (binStart, binEnd - 1, juce::roundToInt (fSrcBin));
+                        const int neighbor = juce::jlimit (binStart, binEnd - 1, srcIdx + (modeIndex == 0 ? 4 : -2));
+                        const float nAmp = juce::jmax (std::abs (peakMax[(size_t) neighbor]), std::abs (peakMin[(size_t) neighbor]));
+                        peakAmp = peakAmp * (1.0f - decayBlend) + juce::jmax (peakAmp, nAmp) * decayBlend;
+                    }
+
+                    const float expGain = (std::exp (k * t) - 1.0f) / denom;
+                    float envGain = (modeIndex == 0) ? expGain : ((1.0f - swellNorm) + swellNorm * expGain);
+
+                    if (tremCount > 0)
+                    {
+                        const float tremPhase = std::fmod (t * (float) tremCount, 1.0f);
+                        envGain *= 0.15f + 0.85f * 0.5f * (1.0f - std::cos (juce::MathConstants<float>::twoPi * tremPhase));
+                    }
+
+                    const float amp = juce::jlimit (0.0f, 1.0f, peakAmp * envGain) * halfH;
+                    const float px = b.getX() + xc;
+                    procUpperPts.emplace_back (px, midY - amp);
+                    procLowerPts.emplace_back (px, midY + amp);
+
+                    if (xc >= xEnd)
+                        break;
                 }
-                else
+
+                if (procUpperPts.size() >= 2)
                 {
-                    const int sliceBins = juce::jmax (2, binSpan / stutCount);
-                    const float slicePhase = std::fmod (t * (float) stutCount, 1.0f);
-                    srcBin = binStart + juce::jlimit (0, sliceBins - 1, (int) (slicePhase * (float) sliceBins));
+                    juce::Path procUpper, procLower, procFill;
+                    appendSmoothCurve (procUpper, procUpperPts, true);
+                    appendSmoothCurve (procLower, procLowerPts, true);
+                    appendSmoothCurve (procFill,  procUpperPts, true);
+
+                    std::vector<juce::Point<float>> revProcLower (procLowerPts.rbegin(), procLowerPts.rend());
+                    appendSmoothCurve (procFill, revProcLower, false);
+                    procFill.closeSubPath();
+
+                    // Relleno degradado suave hacia el centro
+                    juce::ColourGradient procGrad (th.accent.withAlpha (0.38f), b.getCentreX(), midY - halfH,
+                                                   th.accent.withAlpha (0.38f), b.getCentreX(), midY + halfH, false);
+                    procGrad.addColour (0.5, th.accent.withAlpha (0.05f));
+                    g.setGradientFill (procGrad);
+                    g.fillPath (procFill);
+
+                    // Contorno con brillo neón equilibrado (4.5 px @ 0.16, 2.2 px @ 0.30, línea principal 1.4 px)
+                    juce::Path procStroke (procUpper);
+                    procStroke.addPath (procLower);
+
+                    g.setColour (th.accent.withAlpha (0.16f));
+                    g.strokePath (procStroke, juce::PathStrokeType (4.5f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+                    g.setColour (th.accent.withAlpha (0.30f));
+                    g.strokePath (procStroke, juce::PathStrokeType (2.2f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+                    g.setColour (th.accent.brighter (0.28f).withAlpha (0.98f));
+                    g.strokePath (procStroke, juce::PathStrokeType (1.4f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
                 }
-
-                float peakAmp = juce::jmax (std::abs (peakMax[(size_t) srcBin]), std::abs (peakMin[(size_t) srcBin]));
-                if (decayBlend > 0.01f)
-                {
-                    const int neighbor = juce::jlimit (binStart, binEnd - 1, srcBin + (modeIndex == 0 ? 4 : -2));
-                    const float nAmp = juce::jmax (std::abs (peakMax[(size_t) neighbor]), std::abs (peakMin[(size_t) neighbor]));
-                    peakAmp = peakAmp * (1.0f - decayBlend) + juce::jmax (peakAmp, nAmp) * decayBlend;
-                }
-
-                const float expGain = (std::exp (k * t) - 1.0f) / denom;
-                float envGain = (modeIndex == 0) ? expGain : ((1.0f - swellNorm) + swellNorm * expGain);
-
-                if (tremCount > 0)
-                {
-                    const float tremPhase = std::fmod (t * (float) tremCount, 1.0f);
-                    envGain *= 0.15f + 0.85f * 0.5f * (1.0f - std::cos (juce::MathConstants<float>::twoPi * tremPhase));
-                }
-
-                const float amp = juce::jlimit (0.0f, 1.0f, peakAmp * envGain) * halfH;
-                const float px = b.getX() + (float) x + 0.5f;
-                g.drawLine (px, midY - amp, px, midY + amp, 1.0f);
             }
         }
 
@@ -711,7 +859,7 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         const float xs = b.getX() + normToX (trimStart);
         const float xe = b.getX() + normToX (trimEnd);
 
-        g.setColour (juce::Colour (0xff0D0D0D).withAlpha (0.72f));
+        g.setColour (juce::Colour (0xff0A0A0A).withAlpha (0.76f));
         if (xs > b.getX())
             g.fillRect (b.getX(), b.getY(), juce::jmin (b.getRight(), xs) - b.getX(), b.getHeight());
         if (xe < b.getRight())
@@ -1457,6 +1605,7 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
     // ---- control de Tempo: SYNC (DAW Host) + BPM manual
     tempoSyncButton.setClickingTogglesState (true);
     tempoSyncButton.getProperties().set ("compact", true);
+    tempoSyncButton.getProperties().set ("syncToggle", true);
     tempoSyncButton.setTooltip ("Sync to DAW Host BPM (ON) or use Manual BPM (OFF)");
     tempoSyncButton.onClick = [this]
     {

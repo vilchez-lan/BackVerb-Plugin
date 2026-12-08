@@ -109,8 +109,8 @@ namespace BackVerbUI
         }
     }
 
-    // Dibuja texto con contorno negro grueso (8 direcciones a 1.5 px + sombra dura +2.5 px)
-    // y texto blanco puro (#FFFFFF) encima cuando hay skin de fondo activa.
+    // Dibuja texto con contorno negro suavizado (8 direcciones sub-píxel a 1.0 px con alpha 0.75f
+    // + sombra dura +2.0 px) y texto blanco puro (#FFFFFF) encima cuando hay skin de fondo activa.
     inline void drawBrutalistText (juce::Graphics& g,
                                    const juce::String& text,
                                    juce::Rectangle<float> bounds,
@@ -124,14 +124,17 @@ namespace BackVerbUI
 
         if (withBlackStroke)
         {
-            const float o  = juce::jmax (1.2f, 1.5f * scale);
-            const float sh = juce::jmax (2.0f, 2.5f * scale);
+            const float o  = juce::jmax (0.85f, 1.0f * scale);
+            const float sh = juce::jmax (1.5f,  2.0f * scale);
 
-            g.setColour (juce::Colours::black);
+            g.setColour (juce::Colours::black.withAlpha (0.85f));
             g.drawText (text, bounds.translated (sh, sh), justification, false);
 
-            static constexpr float dx[8] = { -1.0f,  0.0f, 1.0f, -1.0f, 1.0f, -1.0f, 0.0f, 1.0f };
-            static constexpr float dy[8] = { -1.0f, -1.0f, -1.0f, 0.0f, 0.0f,  1.0f, 1.0f, 1.0f };
+            static constexpr float d = 0.70710678f;
+            static constexpr float dx[8] = { -d,   0.0f,  d,   -1.0f, 1.0f, -d,   0.0f, d   };
+            static constexpr float dy[8] = { -d,  -1.0f, -d,    0.0f, 0.0f,  d,   1.0f, d   };
+
+            g.setColour (juce::Colours::black.withAlpha (0.75f));
             for (int i = 0; i < 8; ++i)
                 g.drawText (text, bounds.translated (dx[i] * o, dy[i] * o), justification, false);
 
@@ -435,23 +438,29 @@ namespace BackVerbUI
 
             auto r = button.getLocalBounds().toFloat().reduced (isCompact ? 1.0f : 1.5f);
             const float corner = isCompact ? 5.0f : r.getHeight() * 0.44f;
+            const bool isComicToggle = ! isToolbar && bgImageActive
+                                       && (! isCompact || button.getProperties().contains ("syncToggle"));
 
-            // Pastillas TRANSITION / TREMOLO con imagen de fondo:
-            // relleno blanco/claro o color de acento elegido, borde negro sólido 2.0 px y sombra dura +2.5 px
-            if (! isCompact && bgImageActive)
+            // Pastillas TRANSITION / TREMOLO / SYNC con imagen de fondo:
+            // - Activo: negro sólido (#0D0D0D), borde negro 2.0 px y texto brillante en acento
+            // - Inactivo: blanco limpio (#F4F4F4, alpha 0.88f), borde negro 2.0 px y texto #111111
+            if (isComicToggle)
             {
-                constexpr float sh = 2.5f;
+                const float sh = isCompact ? 2.0f : 2.5f;
                 g.setColour (juce::Colours::black.withAlpha (0.88f));
                 g.fillRoundedRectangle (r.translated (sh, sh), corner);
 
                 if (button.getToggleState())
                 {
-                    g.setColour (down ? onColour.darker (0.08f) : onColour.withAlpha (1.0f));
+                    const auto activeFill = down ? juce::Colour (0xff1A1A1A)
+                                                 : (highlighted ? juce::Colour (0xff151515) : juce::Colour (0xff0D0D0D));
+                    g.setColour (activeFill);
                 }
                 else
                 {
-                    const auto lightFill = down ? juce::Colour (0xffDCDCD6)
-                                                : (highlighted ? juce::Colours::white : juce::Colour (0xffF3F3EE));
+                    const auto lightFill = down ? juce::Colour (0xffE0E0E0).withAlpha (0.90f)
+                                                : (highlighted ? juce::Colours::white.withAlpha (0.95f)
+                                                               : juce::Colour (0xffF4F4F4).withAlpha (0.88f));
                     g.setColour (lightFill);
                 }
                 g.fillRoundedRectangle (r, corner);
@@ -486,16 +495,27 @@ namespace BackVerbUI
 
         void drawButtonText (juce::Graphics& g, juce::TextButton& button, bool highlighted, bool) override
         {
-            const bool isToolbar = button.getProperties().contains ("toolbar");
-            const bool isCompact = button.getProperties().contains ("compact");
-            const auto onColour  = button.getProperties().contains ("record") ? theme.recordColour : theme.accent;
-            const bool on        = button.getToggleState();
+            const bool isToolbar     = button.getProperties().contains ("toolbar");
+            const bool isCompact     = button.getProperties().contains ("compact");
+            const bool isComicToggle = ! isToolbar && bgImageActive
+                                       && (! isCompact || button.getProperties().contains ("syncToggle"));
+            const auto onColour      = button.getProperties().contains ("record") ? theme.recordColour : theme.accent;
+            const bool on            = button.getToggleState();
 
             juce::Colour textCol;
-            if (! isToolbar && ! isCompact && bgImageActive)
+            if (isComicToggle)
             {
                 const juce::Colour darkInk (0xff111111);
-                textCol = on ? Theme::contrastOn (onColour, darkInk, juce::Colours::white) : darkInk;
+                if (on)
+                {
+                    textCol = onColour.getPerceivedBrightness() < 0.25f
+                                  ? juce::Colours::white
+                                  : onColour.withAlpha (1.0f);
+                }
+                else
+                {
+                    textCol = darkInk;
+                }
             }
             else
             {
