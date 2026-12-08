@@ -52,7 +52,7 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     //==========================================================================
-    // v2.0 / v3.1 - Sample, recorte, preescucha y exportación.
+    // v2.0 / v4.0 - Sample, recorte, preescucha (con disparo desde posición) y exportación.
     // Estas funciones se llaman SOLO desde el hilo de mensajes; el hilo de audio
     // únicamente toca atómicos y buffers preasignados.
     bool startRecording();
@@ -71,11 +71,12 @@ public:
     float getTrimEnd() const noexcept   { return trimEnd.load(); }
 
     bool startPreview();                                    // renderiza el recorte (limpio si effectOn=OFF)
+    bool startPreviewFromSampleNorm (float normPosInSample); // v4.0 Click-to-Preview desde cualquier punto
     void stopPreview();
     bool isPreviewing() const noexcept { return previewing.load(); }
     float getPreviewProgress() const noexcept;
 
-    // Reverb -> (Reverse | Stutter) -> Swell -> Tremolo -> Filter -> Mix
+    // (Reverb opcional) -> (Reverse | Stutter con Repeats) -> Swell -> Tremolo -> Auto-Pan -> Filter -> Phone -> Chorus -> Mix
     juce::File renderTrimmedToTempFile();
 
     //==========================================================================
@@ -99,43 +100,57 @@ private:
                        int windowLen,
                        int modeIdx,
                        int stutterSliceLen,
+                       int stutterRepeatsIdx,
                        double tremCycleSamples,
+                       double panCycleSamples,
                        double ppqAtChunkStart,
                        double samplesPerQuarter,
                        bool hostRunning) noexcept;
     bool renderTrimmedOffline (juce::AudioBuffer<float>& out, bool applyEffects) const;
 
     // Punteros atómicos a los parámetros (lectura lock-free en el hilo de audio)
-    std::atomic<float>* decayParam       = nullptr;
-    std::atomic<float>* swellParam       = nullptr;
-    std::atomic<float>* filterParam      = nullptr;
-    std::atomic<float>* mixParam         = nullptr;
-    std::atomic<float>* syncParam        = nullptr;
-    std::atomic<float>* bypassParam      = nullptr;
-    std::atomic<float>* modeParam        = nullptr;
-    std::atomic<float>* stutterRateParam = nullptr;
-    std::atomic<float>* tremoloParam     = nullptr;
-    std::atomic<float>* effectOnParam    = nullptr;
-    std::atomic<float>* tempoSyncParam   = nullptr;
-    std::atomic<float>* manualBpmParam   = nullptr;
+    std::atomic<float>* decayParam          = nullptr;
+    std::atomic<float>* swellParam          = nullptr;
+    std::atomic<float>* filterParam         = nullptr;
+    std::atomic<float>* panDepthParam       = nullptr;
+    std::atomic<float>* mixParam            = nullptr;
+    std::atomic<float>* syncParam           = nullptr;
+    std::atomic<float>* bypassParam         = nullptr;
+    std::atomic<float>* modeParam           = nullptr;
+    std::atomic<float>* stutterRateParam    = nullptr;
+    std::atomic<float>* stutterRepeatsParam = nullptr;
+    std::atomic<float>* tremoloParam        = nullptr;
+    std::atomic<float>* effectOnParam       = nullptr;
+    std::atomic<float>* tempoSyncParam      = nullptr;
+    std::atomic<float>* manualBpmParam      = nullptr;
+    std::atomic<float>* fxPhoneParam        = nullptr;
+    std::atomic<float>* fxChorusParam       = nullptr;
+    std::atomic<float>* fxReverbParam       = nullptr;
 
-    // DSP en tiempo real
+    // DSP en tiempo real (todo preasignado en prepareToPlay; cero malloc/new en processBlock)
     juce::dsp::Reverb reverb;
     juce::dsp::Reverb::Parameters reverbParams;
     juce::dsp::StateVariableTPTFilter<float> filter;
+    juce::dsp::StateVariableTPTFilter<float> phoneHpFilter;
+    juce::dsp::StateVariableTPTFilter<float> phoneLpFilter;
 
-    // Doble buffer estéreo: uno captura (reverb en directo) mientras el otro se reproduce (Reverse / Stutter)
+    // Doble buffer estéreo: uno captura (entrada / reverb) mientras el otro reproduce (Reverse / Stutter)
     std::array<juce::AudioBuffer<float>, 2> ringBuffers;
-    juce::AudioBuffer<float> reverbBuffer;   // scratch para el bloque que pasa por la reverb
+    juce::AudioBuffer<float> reverbBuffer;       // scratch para el bloque que pasa por la reverb
+    juce::AudioBuffer<float> chorusDelayBuffer;  // línea de retardo preasignada para Chorus estéreo
 
     // Suavizados
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         mixSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         bypassSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         effectOnSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         swellSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         panDepthSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         fxPhoneSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         fxChorusSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         fxReverbSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> cutoffSmoothed;
 
-    // Estado de ventana
+    // Estado de ventana y modulación
     double currentSampleRate = 44100.0;
     int maxWindowSamples = 0;
     int scratchCapacity  = 0;
@@ -148,11 +163,22 @@ private:
     int playPos = 0;         // muestras ya reproducidas
     int playValidFrom = 0;
     int fadeSamples = 0;     // crossfade de bordes (~5 ms)
+    int microFadeSamples = 0;// micro-crossfade de Stutter (3 ms)
+
+    // Estado Chorus / Auto-Pan
+    int chorusBufferSize = 0;
+    int chorusWritePos = 0;
+    double chorusPhase1 = 0.0;
+    double chorusPhase2 = 0.0;
+    float currentPanL = 1.0f;
+    float currentPanR = 1.0f;
+    float panSmoothCoeff = 0.01f;
 
     bool hostWasPlaying = false;
     int filterCounter = 0;
     float lastDecay = -1.0f;
     double freeTremSampleCounter = 0.0;
+    double freePanSampleCounter = 0.0;
 
     std::atomic<double> tailSeconds { 0.0 };
     std::atomic<double> lastHostBpm { 120.0 };

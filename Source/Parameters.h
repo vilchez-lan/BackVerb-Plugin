@@ -6,18 +6,23 @@ namespace BackVerb
 {
     namespace ParamID
     {
-        inline constexpr const char* decay       = "decay";
-        inline constexpr const char* swell       = "swell";
-        inline constexpr const char* filter      = "filter";
-        inline constexpr const char* mix         = "mix";
-        inline constexpr const char* sync        = "sync";
-        inline constexpr const char* bypass      = "bypass";
-        inline constexpr const char* mode        = "mode";
-        inline constexpr const char* stutterRate = "stutterRate";
-        inline constexpr const char* tremolo     = "tremolo";
-        inline constexpr const char* effectOn    = "effectOn";
-        inline constexpr const char* tempoSync   = "tempoSync";
-        inline constexpr const char* manualBpm   = "manualBpm";
+        inline constexpr const char* decay          = "decay";
+        inline constexpr const char* swell          = "swell";
+        inline constexpr const char* filter         = "filter";
+        inline constexpr const char* panDepth       = "panDepth";
+        inline constexpr const char* mix            = "mix";
+        inline constexpr const char* sync           = "sync";
+        inline constexpr const char* bypass         = "bypass";
+        inline constexpr const char* mode           = "mode";
+        inline constexpr const char* stutterRate    = "stutterRate";
+        inline constexpr const char* stutterRepeats = "stutterRepeats";
+        inline constexpr const char* tremolo        = "tremolo";
+        inline constexpr const char* effectOn       = "effectOn";
+        inline constexpr const char* tempoSync      = "tempoSync";
+        inline constexpr const char* manualBpm      = "manualBpm";
+        inline constexpr const char* fxPhone        = "fxPhone";
+        inline constexpr const char* fxChorus       = "fxChorus";
+        inline constexpr const char* fxReverb       = "fxReverb";
     }
 
     // Úsalo en el constructor del procesador:
@@ -47,6 +52,12 @@ namespace BackVerb
             filterRange, 8000.0f,
             AudioParameterFloatAttributes().withLabel ("Hz")));
 
+        // PAN (v4.0): Auto-paneo estéreo rítmico (0.0% - 100.0%)
+        layout.add (std::make_unique<AudioParameterFloat> (
+            ParameterID { ParamID::panDepth, 1 }, "Pan",
+            NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
+            AudioParameterFloatAttributes().withLabel ("%")));
+
         // MIX: 0 - 100 %
         layout.add (std::make_unique<AudioParameterFloat> (
             ParameterID { ParamID::mix, 1 }, "Mix",
@@ -72,6 +83,11 @@ namespace BackVerb
             ParameterID { ParamID::stutterRate, 1 }, "Stutter Rate",
             StringArray { "1/8", "1/16", "1/32" }, 1));
 
+        // STUTTER REPEATS (v4.0): 2, 4, 8 repeticiones antes de continuar o LOOP continuo
+        layout.add (std::make_unique<AudioParameterChoice> (
+            ParameterID { ParamID::stutterRepeats, 1 }, "Stutter Repeats",
+            StringArray { "2", "4", "8", "LOOP" }, 1));
+
         // TREMOLO (v3.0): Modulación de amplitud sincronizada al tempo
         layout.add (std::make_unique<AudioParameterChoice> (
             ParameterID { ParamID::tremolo, 1 }, "Tremolo",
@@ -90,6 +106,16 @@ namespace BackVerb
             ParameterID { ParamID::manualBpm, 1 }, "Manual BPM",
             NormalisableRange<float> (40.0f, 240.0f, 0.1f), 120.0f,
             AudioParameterFloatAttributes().withLabel ("BPM")));
+
+        // VOCAL FX MODULES (v4.0): PHONE, CHORUS, REVERB
+        layout.add (std::make_unique<AudioParameterBool> (
+            ParameterID { ParamID::fxPhone, 1 }, "FX Phone", false));
+
+        layout.add (std::make_unique<AudioParameterBool> (
+            ParameterID { ParamID::fxChorus, 1 }, "FX Chorus", false));
+
+        layout.add (std::make_unique<AudioParameterBool> (
+            ParameterID { ParamID::fxReverb, 1 }, "FX Reverb", true));
 
         return layout;
     }

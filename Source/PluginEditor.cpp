@@ -3,7 +3,7 @@
 using namespace BackVerbUI;
 
 //==============================================================================
-// ReverseEnvelopeDisplay (v3.1: Auto-Zoom tras recorte, Zoom por cursor, Pan, CLEAN)
+// ReverseEnvelopeDisplay (v4.0: Stutter Repeats, Click-to-Preview, Auto-Zoom, Pan, CLEAN)
 //==============================================================================
 void ReverseEnvelopeDisplay::setSyncIndex (int newIndex)
 {
@@ -51,6 +51,16 @@ void ReverseEnvelopeDisplay::setStutterRate (int newRateIndex)
     if (stutterRateIndex != newRateIndex)
     {
         stutterRateIndex = newRateIndex;
+        repaint();
+    }
+}
+
+void ReverseEnvelopeDisplay::setStutterRepeats (int newRepIndex)
+{
+    newRepIndex = juce::jlimit (0, 3, newRepIndex);
+    if (stutterRepeatsIndex != newRepIndex)
+    {
+        stutterRepeatsIndex = newRepIndex;
         repaint();
     }
 }
@@ -117,7 +127,7 @@ void ReverseEnvelopeDisplay::filesDropped (const juce::StringArray& files, int, 
     }
 }
 
-// Estado en reposo: fondo negro (#0D0D0D) con rejilla cuadriculada limpia y vacía (sin onda sintética)
+// Estado en reposo: fondo negro (#0A0A0A) con rejilla cuadriculada limpia y vacía (sin onda sintética)
 void ReverseEnvelopeDisplay::paintEmptyGrid (juce::Graphics& g)
 {
     const auto b = getLocalBounds().toFloat();
@@ -425,7 +435,16 @@ void ReverseEnvelopeDisplay::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 2) Barra de desplazamiento horizontal inferior cuando hay zoom activo
+    // 2) Disparo rápido (Click-to-Preview v4.0): clic central o Alt+Clic en cualquier punto de la onda
+    if (e.mods.isMiddleButtonDown() || (e.mods.isAltDown() && e.mods.isLeftButtonDown()))
+    {
+        activeDrag = Drag::none;
+        if (onClickToPreview)
+            onClickToPreview (xToNorm (e.position.x));
+        return;
+    }
+
+    // 3) Barra de desplazamiento horizontal inferior cuando hay zoom activo
     if (isZoomed() && getScrollbarTrackRect().contains (e.position))
     {
         activeDrag = Drag::scrollbar;
@@ -449,8 +468,8 @@ void ReverseEnvelopeDisplay::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 3) Pan con botón central o derecho cuando hay zoom activo
-    if (isZoomed() && (e.mods.isMiddleButtonDown() || e.mods.isRightButtonDown()))
+    // 4) Pan con botón derecho cuando hay zoom activo
+    if (isZoomed() && e.mods.isRightButtonDown())
     {
         activeDrag = Drag::pan;
         panStartX = e.position.x;
@@ -459,7 +478,7 @@ void ReverseEnvelopeDisplay::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 4) Marcadores de recorte Start / End (la vista permanece estable durante el arrastre)
+    // 5) Marcadores de recorte Start / End (la vista permanece estable durante el arrastre)
     activeDrag = pickMarker (e.position.x);
     if (activeDrag == Drag::start || activeDrag == Drag::end)
         repaint();
@@ -743,8 +762,10 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
             const float decayBlend = juce::jlimit (0.0f, 0.75f, (decay - 0.2f) / 7.8f * 0.65f);
 
             static constexpr int stutterCycles[3] = { 4, 8, 16 };
+            static constexpr int stutterReps[4]   = { 2, 4, 8, 0 };
             static constexpr int tremCycles[4]    = { 0, 4, 8, 16 };
             const int stutCount = stutterCycles[stutterRateIndex];
+            const int repCount  = stutterReps[stutterRepeatsIndex];
             const int tremCount = tremCycles[tremoloIndex];
 
             const float xStart = juce::jmax (0.0f, normToX (trimStart));
@@ -772,8 +793,18 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
                     else
                     {
                         const int sliceBins = juce::jmax (2, binSpan / stutCount);
-                        const float slicePhase = std::fmod (t * (float) stutCount, 1.0f);
-                        fSrcBin = (float) binStart + slicePhase * (float) (sliceBins - 1);
+                        const float cyclePos = t * (float) stutCount;
+                        if (repCount == 0 || cyclePos < (float) repCount)
+                        {
+                            const float slicePhase = std::fmod (cyclePos, 1.0f);
+                            fSrcBin = (float) binStart + slicePhase * (float) (sliceBins - 1);
+                        }
+                        else
+                        {
+                            const float afterFrac = (cyclePos - (float) repCount) / (float) stutCount;
+                            fSrcBin = juce::jlimit ((float) binStart, (float) (binEnd - 1),
+                                                    (float) (binStart + sliceBins) + afterFrac * (float) (binSpan - 1));
+                        }
                     }
 
                     float peakAmp = 0.0f;
@@ -1322,11 +1353,11 @@ void KnobComponent::paint (juce::Graphics& g)
     drawBrutalistText (g,
                        title,
                        juce::Rectangle<float> (0.0f, 0.0f, (float) getWidth(), h * 0.16f),
-                       Fonts::ui (juce::jmax (10.0f, h * 0.10f), true).withExtraKerningFactor (0.14f),
+                       Fonts::ui (juce::jmax (10.0f, h * 0.105f), true).withExtraKerningFactor (0.14f),
                        withStroke ? juce::Colours::white : th.textDim,
                        juce::Justification::centred,
                        withStroke,
-                       h / 126.0f);
+                       h / 114.0f);
 }
 
 void KnobComponent::resized()
@@ -1334,7 +1365,7 @@ void KnobComponent::resized()
     const int titleH = juce::roundToInt ((float) getHeight() * 0.16f);
     const int textH  = juce::jmax (16, juce::roundToInt ((float) getHeight() * 0.17f));
 
-    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, juce::roundToInt ((float) getWidth() * 0.8f), textH);
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, juce::roundToInt ((float) getWidth() * 0.84f), textH);
     slider.setBounds (0, titleH, getWidth(), getHeight() - titleH);
 }
 
@@ -1458,10 +1489,11 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
     : AudioProcessorEditor (&p),
       processorRef (p),
       apvts (p.apvts),
-      decayKnob  (p.apvts, BackVerb::ParamID::decay,  "DECAY",  KnobComponent::Format::Seconds),
-      swellKnob  (p.apvts, BackVerb::ParamID::swell,  "SWELL",  KnobComponent::Format::Percent),
-      filterKnob (p.apvts, BackVerb::ParamID::filter, "FILTER", KnobComponent::Format::Hertz),
-      mixKnob    (p.apvts, BackVerb::ParamID::mix,    "MIX",    KnobComponent::Format::Percent)
+      decayKnob  (p.apvts, BackVerb::ParamID::decay,    "DECAY",  KnobComponent::Format::Seconds),
+      swellKnob  (p.apvts, BackVerb::ParamID::swell,    "SWELL",  KnobComponent::Format::Percent),
+      filterKnob (p.apvts, BackVerb::ParamID::filter,   "FILTER", KnobComponent::Format::Hertz),
+      panKnob    (p.apvts, BackVerb::ParamID::panDepth, "PAN",    KnobComponent::Format::Percent),
+      mixKnob    (p.apvts, BackVerb::ParamID::mix,      "MIX",    KnobComponent::Format::Percent)
 {
     setLookAndFeel (&laf);
     laf.setTheme (computeTheme());   // tema guardado en el estado (por defecto: Street Lime)
@@ -1472,7 +1504,7 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
     if (savedBgPath.isNotEmpty())
         loadBackgroundImage (juce::File (savedBgPath), false);
 
-    // ---- cabecera: interruptor dual REVERSE / STUTTER + subdivisiones 1/8, 1/16, 1/32
+    // ---- cabecera: interruptor dual REVERSE / STUTTER + tasa 1/8, 1/16, 1/32 + REPEATS 2, 4, 8, ∞
     for (auto* btn : { &modeReverseBtn, &modeStutterBtn })
     {
         btn->setClickingTogglesState (true);
@@ -1503,6 +1535,22 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
         {
             if (stutterButtons[i].getToggleState() && stutterAttachment != nullptr)
                 stutterAttachment->setValueAsCompleteGesture ((float) i);
+        };
+        addAndMakeVisible (btn);
+    }
+
+    const juce::String repeatNames[4] = { "2", "4", "8", juce::String::fromUTF8 ("\xe2\x88\x9e") };
+    for (size_t i = 0; i < repeatButtons.size(); ++i)
+    {
+        auto& btn = repeatButtons[i];
+        btn.setButtonText (repeatNames[i]);
+        btn.setClickingTogglesState (true);
+        btn.setRadioGroupId (1005);
+        btn.getProperties().set ("compact", true);
+        btn.onClick = [this, i]
+        {
+            if (repeatButtons[i].getToggleState() && stutterRepeatsAttachment != nullptr)
+                stutterRepeatsAttachment->setValueAsCompleteGesture ((float) i);
         };
         addAndMakeVisible (btn);
     }
@@ -1541,13 +1589,17 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
     display.onTrimReleased = [this]
     {
         if (processorRef.isPreviewing())
-            processorRef.startPreview();   // re-renderiza de inmediato con el nuevo recorte si PLAY está activo
+            processorRef.startPreview();
     };
     display.onViewChanged = [this]
     {
         const bool zoomed = display.hasPeaks() && display.isZoomed() && ! processorRef.isRecording();
         fullButton.setEnabled (zoomed);
         fullButton.setAlpha (zoomed ? 1.0f : 0.38f);
+    };
+    display.onClickToPreview = [this] (float normPos)
+    {
+        processorRef.startPreviewFromSampleNorm (normPos);
     };
     display.onFileDropped = [this] (const juce::File& file) { loadSampleFile (file); };
 
@@ -1601,6 +1653,20 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
         };
         addAndMakeVisible (btn);
     }
+
+    // ---- botones de efectos vocales modulares: PHONE, CHORUS, REVERB
+    for (auto* fxBtn : { &fxPhoneButton, &fxChorusButton, &fxReverbButton })
+    {
+        fxBtn->setClickingTogglesState (true);
+        addAndMakeVisible (*fxBtn);
+    }
+    fxPhoneButton.setTooltip ("Radio / Telephone bandpass filter (300 Hz - 3.2 kHz) + warm saturation");
+    fxChorusButton.setTooltip ("Stereo Chorus (12 - 22 ms dual modulated delay lines)");
+    fxReverbButton.setTooltip ("Enable or disable the reverse reverb tail engine");
+
+    fxPhoneAttachment  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, BackVerb::ParamID::fxPhone,  fxPhoneButton);
+    fxChorusAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, BackVerb::ParamID::fxChorus, fxChorusButton);
+    fxReverbAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, BackVerb::ParamID::fxReverb, fxReverbButton);
 
     // ---- control de Tempo: SYNC (DAW Host) + BPM manual
     tempoSyncButton.setClickingTogglesState (true);
@@ -1667,6 +1733,16 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
         });
     stutterAttachment->sendInitialUpdate();
 
+    stutterRepeatsAttachment = std::make_unique<juce::ParameterAttachment> (
+        *apvts.getParameter (BackVerb::ParamID::stutterRepeats),
+        [this] (float v)
+        {
+            const int idx = juce::jlimit (0, 3, juce::roundToInt (v));
+            repeatButtons[(size_t) idx].setToggleState (true, juce::dontSendNotification);
+            display.setStutterRepeats (idx);
+        });
+    stutterRepeatsAttachment->sendInitialUpdate();
+
     tremoloAttachment = std::make_unique<juce::ParameterAttachment> (
         *apvts.getParameter (BackVerb::ParamID::tremolo),
         [this] (float v)
@@ -1716,10 +1792,11 @@ BackVerbAudioProcessorEditor::BackVerbAudioProcessorEditor (BackVerbAudioProcess
         });
     manualBpmAttachment->sendInitialUpdate();
 
-    // ---- perillas
+    // ---- fila de 5 perillas proporcionales: DECAY, SWELL, FILTER, PAN, MIX
     addAndMakeVisible (decayKnob);
     addAndMakeVisible (swellKnob);
     addAndMakeVisible (filterKnob);
+    addAndMakeVisible (panKnob);
     addAndMakeVisible (mixKnob);
 
     apvts.state.addListener (this);   // restaura tema e imagen si el host recarga el estado
@@ -1750,6 +1827,12 @@ void BackVerbAudioProcessorEditor::updateModeControlVisuals()
         btn.setEnabled (isStutter);
         btn.setAlpha (isStutter ? 1.0f : 0.42f);
     }
+    for (auto& btn : repeatButtons)
+    {
+        btn.setEnabled (isStutter);
+        btn.setAlpha (isStutter ? 1.0f : 0.42f);
+    }
+    repaint (headerPanel.toNearestInt());
 }
 
 void BackVerbAudioProcessorEditor::updateTempoDisplay()
@@ -1858,34 +1941,51 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
 
         drawBrutalistText (g,
                            "BACKVERB",
-                           juce::Rectangle<float> (52.0f * s, headerPanel.getY(), 110.0f * s, headerPanel.getHeight()),
-                           juce::Font (juce::FontOptions (17.0f * s, juce::Font::bold).withKerningFactor (0.11f)),
+                           juce::Rectangle<float> (51.0f * s, headerPanel.getY(), 96.0f * s, headerPanel.getHeight()),
+                           juce::Font (juce::FontOptions (16.5f * s, juce::Font::bold).withKerningFactor (0.10f)),
                            hasBg ? juce::Colours::white : th.text,
                            juce::Justification::centredLeft,
                            hasBg,
                            s);
     }
 
-    // ---- etiquetas de la sección TRANSITION, TREMOLO y TEMPO + separador vertical
+    // ---- etiqueta "REPEATS" junto a los botones 2 / 4 / 8 / ∞ en la cabecera
+    {
+        const bool isStutter = modeStutterBtn.getToggleState();
+        const auto repFont = juce::Font (juce::FontOptions (10.0f * s, juce::Font::bold).withKerningFactor (0.12f));
+        const auto repCol  = (hasBg ? juce::Colours::white : th.textDim).withAlpha (isStutter ? 1.0f : 0.42f);
+
+        drawBrutalistText (g,
+                           "REPEATS",
+                           juce::Rectangle<float> (206.0f * s, 44.0f * s, 66.0f * s, 21.0f * s),
+                           repFont, repCol, juce::Justification::centredRight, hasBg, s);
+    }
+
+    // ---- etiquetas de la sección TRANSITION, TREMOLO, VOCAL FX y TEMPO + separador vertical
     const auto labelFont = juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold).withKerningFactor (0.12f));
     const auto labelCol  = hasBg ? juce::Colours::white : th.textDim;
 
     drawBrutalistText (g,
                        "TRANSITION",
-                       juce::Rectangle<float> (28.0f * s, 239.0f * s, 94.0f * s, 25.0f * s),
+                       juce::Rectangle<float> (28.0f * s, 231.0f * s, 94.0f * s, 25.0f * s),
                        labelFont, labelCol, juce::Justification::centredLeft, hasBg, s);
 
     drawBrutalistText (g,
                        "TREMOLO",
-                       juce::Rectangle<float> (28.0f * s, 276.0f * s, 94.0f * s, 25.0f * s),
+                       juce::Rectangle<float> (28.0f * s, 266.0f * s, 94.0f * s, 25.0f * s),
+                       labelFont, labelCol, juce::Justification::centredLeft, hasBg, s);
+
+    drawBrutalistText (g,
+                       "VOCAL FX",
+                       juce::Rectangle<float> (28.0f * s, 301.0f * s, 94.0f * s, 25.0f * s),
                        labelFont, labelCol, juce::Justification::centredLeft, hasBg, s);
 
     g.setColour (juce::Colours::black.withAlpha (hasBg ? 0.85f : 0.55f));
-    g.drawLine (518.0f * s, 239.0f * s, 518.0f * s, 301.0f * s, juce::jmax (1.2f, (hasBg ? 2.0f : 1.5f) * s));
+    g.drawLine (518.0f * s, 231.0f * s, 518.0f * s, 291.0f * s, juce::jmax (1.2f, (hasBg ? 2.0f : 1.5f) * s));
 
     drawBrutalistText (g,
                        "TEMPO",
-                       juce::Rectangle<float> (526.0f * s, 239.0f * s, 56.0f * s, 25.0f * s),
+                       juce::Rectangle<float> (526.0f * s, 231.0f * s, 56.0f * s, 25.0f * s),
                        labelFont, labelCol, juce::Justification::centredLeft, hasBg, s);
 }
 
@@ -1899,48 +1999,56 @@ void BackVerbAudioProcessorEditor::resized()
         return juce::Rectangle<float> (x * s, y * s, w * s, h * s);
     };
 
-    headerPanel  = R (16.0f,  14.0f, 668.0f,  52.0f);
-    displayPanel = R (16.0f,  76.0f, 668.0f, 144.0f);
-    syncPanel    = R (16.0f, 230.0f, 668.0f,  84.0f);
-    knobPanel    = R (16.0f, 324.0f, 668.0f, 142.0f);
+    headerPanel  = R (16.0f,  10.0f, 668.0f,  64.0f);
+    displayPanel = R (16.0f,  82.0f, 668.0f, 132.0f);
+    syncPanel    = R (16.0f, 222.0f, 668.0f, 112.0f);
+    knobPanel    = R (16.0f, 342.0f, 668.0f, 126.0f);
 
-    // cabecera: logo/título | REVERSE/STUTTER + 1/8..1/32 | presets | paleta | ON/OFF | BYPASS
-    modeReverseBtn.setBounds (R (166.0f, 27.0f, 60.0f, 26.0f).toNearestInt());
-    modeStutterBtn.setBounds (R (228.0f, 27.0f, 60.0f, 26.0f).toNearestInt());
+    // cabecera: logo/título | fila 1: REVERSE/STUTTER + 1/8..1/32 | fila 2: REPEATS 2/4/8/∞ | presets/paleta/ON/BYPASS
+    modeReverseBtn.setBounds (R (150.0f, 17.0f, 60.0f, 23.0f).toNearestInt());
+    modeStutterBtn.setBounds (R (212.0f, 17.0f, 60.0f, 23.0f).toNearestInt());
 
     for (size_t i = 0; i < stutterButtons.size(); ++i)
-        stutterButtons[i].setBounds (R (294.0f + (float) i * 33.0f, 27.0f, 31.0f, 26.0f).toNearestInt());
+        stutterButtons[i].setBounds (R (278.0f + (float) i * 35.0f, 17.0f, 33.0f, 23.0f).toNearestInt());
 
-    presetBox.setBounds      (R (397.0f, 27.0f, 110.0f, 26.0f).toNearestInt());
-    paletteButton.setBounds  (R (513.0f, 27.0f,  26.0f, 26.0f).toNearestInt());
-    effectOnButton.setBounds (R (545.0f, 27.0f,  46.0f, 26.0f).toNearestInt());
-    bypassButton.setBounds   (R (597.0f, 27.0f,  77.0f, 26.0f).toNearestInt());
+    for (size_t i = 0; i < repeatButtons.size(); ++i)
+        repeatButtons[i].setBounds (R (278.0f + (float) i * 26.0f, 44.0f, 24.0f, 21.0f).toNearestInt());
 
-    // barra de herramientas compacta del visualizador (21 px alto): FULL | REC | LOAD | PLAY | DRAG WAV (82 px)
-    fullButton.setBounds (R (398.0f, 89.0f, 40.0f, 21.0f).toNearestInt());
-    recButton.setBounds  (R (442.0f, 89.0f, 44.0f, 21.0f).toNearestInt());
-    loadButton.setBounds (R (490.0f, 89.0f, 44.0f, 21.0f).toNearestInt());
-    playButton.setBounds (R (538.0f, 89.0f, 48.0f, 21.0f).toNearestInt());
-    dragButton.setBounds (R (590.0f, 89.0f, 82.0f, 21.0f).toNearestInt());
+    presetBox.setBounds      (R (392.0f, 28.0f, 112.0f, 28.0f).toNearestInt());
+    paletteButton.setBounds  (R (510.0f, 28.0f,  28.0f, 28.0f).toNearestInt());
+    effectOnButton.setBounds (R (544.0f, 28.0f,  48.0f, 28.0f).toNearestInt());
+    bypassButton.setBounds   (R (598.0f, 28.0f,  78.0f, 28.0f).toNearestInt());
 
-    // visualizador (128 px de alto en escala 1:1)
-    display.setBounds (R (24.0f, 84.0f, 652.0f, 128.0f).toNearestInt());
+    // barra de herramientas compacta del visualizador (20 px alto): FULL | REC | LOAD | PLAY | DRAG WAV (82 px)
+    fullButton.setBounds (R (398.0f, 94.0f, 40.0f, 20.0f).toNearestInt());
+    recButton.setBounds  (R (442.0f, 94.0f, 44.0f, 20.0f).toNearestInt());
+    loadButton.setBounds (R (490.0f, 94.0f, 44.0f, 20.0f).toNearestInt());
+    playButton.setBounds (R (538.0f, 94.0f, 48.0f, 20.0f).toNearestInt());
+    dragButton.setBounds (R (590.0f, 94.0f, 82.0f, 20.0f).toNearestInt());
+
+    // visualizador (118 px de alto en escala 1:1)
+    display.setBounds (R (24.0f, 89.0f, 652.0f, 118.0f).toNearestInt());
 
     // fila 1: pastillas de duración TRANSITION (izquierda) + SYNC (derecha)
     for (size_t i = 0; i < syncButtons.size(); ++i)
-        syncButtons[i].setBounds (R (126.0f + (float) i * 97.0f, 239.0f, 92.0f, 25.0f).toNearestInt());
+        syncButtons[i].setBounds (R (126.0f + (float) i * 97.0f, 231.0f, 92.0f, 25.0f).toNearestInt());
 
     // fila 2: pastillas de modulación TREMOLO (izquierda) + BPM manual (derecha)
     for (size_t i = 0; i < tremoloButtons.size(); ++i)
-        tremoloButtons[i].setBounds (R (126.0f + (float) i * 97.0f, 276.0f, 92.0f, 25.0f).toNearestInt());
+        tremoloButtons[i].setBounds (R (126.0f + (float) i * 97.0f, 266.0f, 92.0f, 25.0f).toNearestInt());
 
-    tempoSyncButton.setBounds (R (584.0f, 239.0f,  88.0f, 25.0f).toNearestInt());
-    bpmControl.setBounds      (R (526.0f, 276.0f, 146.0f, 25.0f).toNearestInt());
+    tempoSyncButton.setBounds (R (584.0f, 231.0f,  88.0f, 25.0f).toNearestInt());
+    bpmControl.setBounds      (R (526.0f, 266.0f, 146.0f, 25.0f).toNearestInt());
 
-    // fila de perillas
-    KnobComponent* knobs[4] = { &decayKnob, &swellKnob, &filterKnob, &mixKnob };
-    for (int i = 0; i < 4; ++i)
-        knobs[i]->setBounds (R (16.0f + (float) i * 167.0f + 10.0f, 332.0f, 147.0f, 126.0f).toNearestInt());
+    // fila 3: efectos vocales modulares (PHONE, CHORUS, REVERB)
+    fxPhoneButton.setBounds  (R (126.0f, 301.0f, 176.0f, 25.0f).toNearestInt());
+    fxChorusButton.setBounds (R (311.0f, 301.0f, 176.0f, 25.0f).toNearestInt());
+    fxReverbButton.setBounds (R (496.0f, 301.0f, 176.0f, 25.0f).toNearestInt());
+
+    // fila de 5 perillas proporcionales: DECAY, SWELL, FILTER, PAN, MIX
+    KnobComponent* knobs[5] = { &decayKnob, &swellKnob, &filterKnob, &panKnob, &mixKnob };
+    for (int i = 0; i < 5; ++i)
+        knobs[i]->setBounds (R (25.0f + (float) i * 131.0f, 348.0f, 124.0f, 114.0f).toNearestInt());
 }
 
 //==============================================================================
@@ -2472,7 +2580,7 @@ void DragWavButton::mouseDrag (const juce::MouseEvent& e)
 }
 
 //==============================================================================
-// Sample (v2.0 / v3.1): FULL, REC, LOAD, PLAY y sincronización de la UI
+// Sample (v2.0 / v4.0): FULL, REC, LOAD, PLAY y sincronización de la UI
 //==============================================================================
 void BackVerbAudioProcessorEditor::refreshSampleDisplay()
 {
@@ -2510,7 +2618,7 @@ void BackVerbAudioProcessorEditor::togglePreview()
     if (processorRef.isPreviewing())
         processorRef.stopPreview();
     else
-        processorRef.startPreview();   // renderiza el recorte (limpio si effectOn=OFF, procesado si ON)
+        processorRef.startPreview();
 }
 
 void BackVerbAudioProcessorEditor::launchFileChooser()

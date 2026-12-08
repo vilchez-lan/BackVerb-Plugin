@@ -12,11 +12,12 @@
 #include "Parameters.h"
 
 //==============================================================================
-// Visualizador v3.1:
-// - Reposo: fondo negro (#0D0D0D) con rejilla cuadriculada limpia y vacía
+// Visualizador v4.0:
+// - Reposo: fondo negro (#0A0A0A) con rejilla cuadriculada limpia y vacía
 // - Grabación (REC): pulso rojo y barra de progreso (máx. 30 s)
-// - Muestra cargada: onda original tenue (alpha 0.25) + forma de onda procesada
-//   en vivo según SWELL, DECAY, MODE, TREMOLO, effectOn y marcadores Start/End
+// - Muestra cargada: onda original suavizada + forma de onda procesada vectorial
+//   en vivo según SWELL, DECAY, MODE, STUTTER REPEATS, TREMOLO, effectOn y marcadores Start/End
+// - Disparo rápido (Click-to-Preview) con clic central o Alt+Clic sobre cualquier punto
 // - Auto-Zoom automático al soltar el recorte (trimStart..trimEnd + 8% margen),
 //   zoom horizontal centrado en el cursor, pan/scrollbar y lectura exacta de tiempo
 // - Hereda de FileDragAndDropTarget (.wav, .aif, .aiff, .mp3, .flac)
@@ -24,12 +25,13 @@ class ReverseEnvelopeDisplay : public juce::Component,
                                public juce::FileDragAndDropTarget
 {
 public:
-    void setSyncIndex (int newIndex);       // 0 = 1/2, 1 = 1 BAR, 2 = 2 BARS, 3 = 4 BARS
+    void setSyncIndex (int newIndex);           // 0 = 1/2, 1 = 1 BAR, 2 = 2 BARS, 3 = 4 BARS
     void setSwell (float newSwellPercent);
     void setDecay (float newDecaySeconds);
-    void setMode (int newModeIndex);        // 0 = REVERSE, 1 = STUTTER
-    void setStutterRate (int newRateIndex); // 0 = 1/8, 1 = 1/16, 2 = 1/32
-    void setTremolo (int newTremoloIndex);  // 0 = OFF, 1 = 1/8, 2 = 1/16, 3 = 1/32
+    void setMode (int newModeIndex);            // 0 = REVERSE, 1 = STUTTER
+    void setStutterRate (int newRateIndex);     // 0 = 1/8, 1 = 1/16, 2 = 1/32
+    void setStutterRepeats (int newRepIndex);   // 0 = 2, 1 = 4, 2 = 8, 3 = LOOP
+    void setTremolo (int newTremoloIndex);      // 0 = OFF, 1 = 1/8, 2 = 1/16, 3 = 1/32
     void setEffectOn (bool isOn);
 
     // ---- modo muestra
@@ -48,6 +50,7 @@ public:
     std::function<void (float, float)> onTrimChanged;                   // (start, end)
     std::function<void()> onTrimReleased;                               // al soltar marcador Start/End
     std::function<void()> onViewChanged;                                // notifica cambio de zoom/vista
+    std::function<void (float)> onClickToPreview;                       // clic central o Alt+Clic -> PLAY desde punto
     std::function<void (const juce::File&)> onFileDropped;              // drag & drop desde DAW/Windows
 
     void paint (juce::Graphics& g) override;
@@ -87,6 +90,7 @@ private:
     float decay = 2.0f;
     int modeIndex = 0;
     int stutterRateIndex = 1;
+    int stutterRepeatsIndex = 1;
     int tremoloIndex = 0;
     bool effectOn = true;
 
@@ -236,7 +240,7 @@ private:
     static juce::Image createBlurredImage (const juce::Image& source, float blurPercent);
     static juce::Colour extractVibrantColour (const juce::Image& image);
 
-    // ---- sample v2.0 / v3.1
+    // ---- sample v2.0 / v4.0
     void refreshSampleDisplay();
     void toggleRecording();
     void togglePreview();
@@ -268,12 +272,13 @@ private:
     juce::TextButton modeReverseBtn { "REVERSE" };
     juce::TextButton modeStutterBtn { "STUTTER" };
     std::array<juce::TextButton, 3> stutterButtons;
+    std::array<juce::TextButton, 4> repeatButtons;
     juce::ComboBox presetBox;
     PaletteButton paletteButton;
     juce::TextButton effectOnButton { "ON" };
     juce::ToggleButton bypassButton { "BYPASS" };
 
-    // visualizador, barra de herramientas compacta, sync, tremolo y tempo
+    // visualizador, barra de herramientas compacta, sync, tremolo, vocal fx y tempo
     ReverseEnvelopeDisplay display;
     juce::TextButton fullButton { "FULL" };
     juce::TextButton recButton  { "REC" };
@@ -285,24 +290,32 @@ private:
 
     std::array<juce::TextButton, 4> syncButtons;
     std::array<juce::TextButton, 4> tremoloButtons;
+    juce::TextButton fxPhoneButton  { "PHONE" };
+    juce::TextButton fxChorusButton { "CHORUS" };
+    juce::TextButton fxReverbButton { "REVERB" };
     juce::TextButton tempoSyncButton { "SYNC" };
     BpmControl bpmControl;
     bool isTempoSynced = true;
     double currentManualBpm = 120.0;
 
-    // perillas
+    // 5 perillas proporcionales: DECAY, SWELL, FILTER, PAN, MIX
     KnobComponent decayKnob;
     KnobComponent swellKnob;
     KnobComponent filterKnob;
+    KnobComponent panKnob;
     KnobComponent mixKnob;
 
     // attachments (declarados al final: se destruyen primero)
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fxPhoneAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fxChorusAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fxReverbAttachment;
     std::unique_ptr<juce::ParameterAttachment> syncAttachment;
     std::unique_ptr<juce::ParameterAttachment> swellAttachment;
     std::unique_ptr<juce::ParameterAttachment> decayAttachment;
     std::unique_ptr<juce::ParameterAttachment> modeAttachment;
     std::unique_ptr<juce::ParameterAttachment> stutterAttachment;
+    std::unique_ptr<juce::ParameterAttachment> stutterRepeatsAttachment;
     std::unique_ptr<juce::ParameterAttachment> tremoloAttachment;
     std::unique_ptr<juce::ParameterAttachment> effectOnAttachment;
     std::unique_ptr<juce::ParameterAttachment> tempoSyncAttachment;
