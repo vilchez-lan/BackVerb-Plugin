@@ -460,13 +460,23 @@ void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer,
             playR = ringBuffers[(size_t) playIdx].getReadPointer (1);
         }
 
-        // 2) Captura circular: mezcla suave entre entrada seca y reverb según fxReverb
+        // 2) Captura circular: REVERSE usa mezcla directa dry->reverb; STUTTER conserva claridad de transiente + espacio
         const float revBlend = fxReverbSmoothed.getNextValue();
-        capL[capPos] = dryL[i] + (revL[i] - dryL[i]) * revBlend;
-        capR[capPos] = dryR[i] + (revR[i] - dryR[i]) * revBlend;
+        if (modeIdx == 1)
+        {
+            const float dryMix = 1.0f - 0.28f * revBlend;
+            const float wetMix = 0.65f * revBlend;
+            capL[capPos] = dryL[i] * dryMix + revL[i] * wetMix;
+            capR[capPos] = dryR[i] * dryMix + revR[i] * wetMix;
+        }
+        else
+        {
+            capL[capPos] = dryL[i] + (revL[i] - dryL[i]) * revBlend;
+            capR[capPos] = dryR[i] + (revR[i] - dryR[i]) * revBlend;
+        }
         ++capPos;
 
-        // 3) Reproducción Dual: REVERSE (mode 0) o STUTTER con REPEATS (mode 1) + envolvente SWELL
+        // 3) Reproducción Dual: REVERSE (mode 0) o STUTTER RISER con REPEATS (mode 1) + envolvente exponencial SWELL (0% -> 100%)
         const float swell = swellSmoothed.getNextValue();
         float wetL = 0.0f, wetR = 0.0f;
         bool inStutterRepeat = false;
@@ -497,19 +507,16 @@ void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer,
             }
             else
             {
-                // ---- MODO STUTTER (repeticiones 2/4/8 antes de continuar o LOOP continuo) ----
+                // ---- MODO STUTTER RISER (repeticiones 2/4/8 de la sílaba inicial con SWELL 0->1 + frase completa al 100%, o LOOP) ----
                 const int avail = playLen - playValidFrom;
                 if (avail > 0)
                 {
                     const int effSlice = juce::jlimit (1, avail, stutterSliceLen);
                     const int microFade = juce::jmin (microFadeSamples, effSlice / 4);
-                    const int stutterTotal = repeatCount > 0 ? repeatCount * effSlice : playLen;
+                    const int stutterTotal = repeatCount > 0 ? juce::jmin (playLen, repeatCount * effSlice) : playLen;
 
-                    const float t = ((float) playPos + 0.5f) / (float) playLen;
-                    const float k = 1.0f + 0.06f * swell;
-                    const float expGain = (std::exp (k * t) - 1.0f) / (std::exp (k) - 1.0f);
-                    const float swellNorm = swell * 0.01f;
-                    float gain = (1.0f - swellNorm) + swellNorm * expGain;
+                    const float k = 1.5f + 0.06f * swell;
+                    const float denom = std::exp (k) - 1.0f;
 
                     if (repeatCount == 0 || playPos < stutterTotal)
                     {
@@ -517,6 +524,10 @@ void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer,
                         stutterRepIdx = playPos / effSlice;
                         const int posInSlice = playPos % effSlice;
                         const int idx = playValidFrom + posInSlice;
+
+                        // Subida exponencial obligatoria de 0.0 (silencio) a 1.0 (impacto final) sobre las repeticiones Stutter
+                        const float t = ((float) playPos + 0.5f) / (float) juce::jmax (1, stutterTotal);
+                        float gain = (std::exp (k * t) - 1.0f) / denom;
 
                         if (microFade > 0 && posInSlice < microFade)
                             gain *= 0.5f * (1.0f - std::cos (kPi * (float) posInSlice / (float) microFade));
@@ -530,11 +541,12 @@ void BackVerbAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer,
                     }
                     else
                     {
-                        // Tras completar 2, 4 u 8 repeticiones, continúa con el audio normal
+                        // Tras completar 2, 4 u 8 repeticiones, dispara la frase completa al 100% de impacto sin caída de volumen
                         const int afterPos = playPos - stutterTotal;
-                        const int idx = playValidFrom + effSlice + afterPos;
+                        const int idx = playValidFrom + afterPos;
                         if (idx < playLen)
                         {
+                            float gain = 1.0f;
                             if (microFade > 0 && afterPos < microFade)
                                 gain *= 0.5f * (1.0f - std::cos (kPi * (float) afterPos / (float) microFade));
 
@@ -879,7 +891,8 @@ void BackVerbAudioProcessor::setTrim (float start, float end) noexcept
 // Render offline v4.0:
 // Si applyEffects == false (effectOn OFF): devuelve el fragmento original 100% limpio para audición de corte.
 // Si applyEffects == true:
-//   (Reverb opcional) -> [REVERSE | STUTTER con REPEATS] -> SWELL -> TREMOLO -> AUTO-PAN -> FILTER -> PHONE -> CHORUS -> MIX
+//   - REVERSE: (Reverb opcional) -> REVERSE -> SWELL exponencial (0->1) -> TREMOLO -> AUTO-PAN -> FILTER -> PHONE -> CHORUS -> MIX
+//   - STUTTER: Sílaba exacta al BPM x REPEATS con SWELL exponencial (0->1) -> Frase completa (100%) -> (Reverb con cola natural) -> TREMOLO -> AUTO-PAN -> FILTER -> PHONE -> CHORUS -> MIX
 bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out, bool applyEffects) const
 {
     if (! hasSample())
@@ -923,134 +936,54 @@ bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out
     const int tail = useReverb
         ? (int) std::ceil ((double) juce::jlimit (0.2f, (float) kMaxTailSeconds, decay) * sr)
         : 0;
-    const int baseLen = segLen + tail;
+    const int maxOutCap = previewCapacity > 0
+        ? previewCapacity
+        : (int) std::ceil ((kMaxSampleSeconds + kMaxTailSeconds) * sr);
 
-    out.setSize (2, baseLen, false, true, false);
-    out.clear();
-    for (int ch = 0; ch < 2; ++ch)
-        out.copyFrom (ch, 0, sampleBuffer, ch, start, segLen);
-
-    // 1) Reverb 100% húmeda (solo si fxReverb está activado)
-    if (useReverb)
-    {
-        constexpr int chunk = 512;
-        juce::dsp::Reverb offlineReverb;
-        offlineReverb.prepare ({ sr, (juce::uint32) chunk, 2 });
-        offlineReverb.setParameters (makeReverbParams (decay));
-
-        for (int pos = 0; pos < baseLen; pos += chunk)
-        {
-            const int n = juce::jmin (chunk, baseLen - pos);
-            juce::dsp::AudioBlock<float> block (out.getArrayOfWritePointers(), 2, (size_t) pos, (size_t) n);
-            offlineReverb.process (juce::dsp::ProcessContextReplacing<float> (block));
-        }
-    }
-
-    // 2) Motor Dual: REVERSE vs STUTTER (con control REPEATS y micro-crossfade de 3 ms)
-    int totalLen = baseLen;
+    int totalLen = 0;
     int stutterTotalSamples = 0;
     int stutterSliceLen = 0;
 
-    const int edgeFade = juce::jmin (juce::roundToInt (kEdgeFadeSeconds * sr), baseLen / 4);
-
     if (modeIdx == 0)
     {
-        // ---- REVERSE ----
-        out.reverse (0, totalLen);
-    }
-    else
-    {
-        // ---- STUTTER ----
-        const int sliceLen = juce::jlimit (64, baseLen,
-                                           (int) std::round (kStutterQuarters[stutterRateIdx] * samplesPerQtr));
-        stutterSliceLen = sliceLen;
-        const int microFade = juce::jmin (juce::roundToInt (kMicroFadeSeconds * sr), sliceLen / 4);
-        const int repeatCount = kStutterRepeats[stutterRepeatsIdx];
+        // ---- MODO REVERSE ----
+        const int baseLen = juce::jmin (maxOutCap, segLen + tail);
+        totalLen = baseLen;
+        out.setSize (2, baseLen, false, true, false);
+        out.clear();
 
-        juce::AudioBuffer<float> sliceBuf (2, sliceLen);
+        const int copyLen = juce::jmin (segLen, baseLen);
         for (int ch = 0; ch < 2; ++ch)
-            sliceBuf.copyFrom (ch, 0, out, ch, 0, sliceLen);
+            out.copyFrom (ch, 0, sampleBuffer, ch, start, copyLen);
 
-        if (repeatCount == 0)
+        if (useReverb)
         {
-            // LOOP continuo durante toda la duración
-            stutterTotalSamples = totalLen;
-            for (int i = 0; i < totalLen; ++i)
+            constexpr int chunk = 512;
+            juce::dsp::Reverb offlineReverb;
+            offlineReverb.prepare ({ sr, (juce::uint32) chunk, 2 });
+            offlineReverb.setParameters (makeReverbParams (decay));
+
+            for (int pos = 0; pos < baseLen; pos += chunk)
             {
-                const int posInSlice = i % sliceLen;
-                float env = 1.0f;
-
-                if (microFade > 0 && posInSlice < microFade)
-                    env *= 0.5f * (1.0f - std::cos (kPi * (float) posInSlice / (float) microFade));
-
-                const int remSlice = sliceLen - 1 - posInSlice;
-                if (microFade > 0 && remSlice < microFade)
-                    env *= 0.5f * (1.0f - std::cos (kPi * (float) remSlice / (float) microFade));
-
-                out.getWritePointer (0)[i] = sliceBuf.getSample (0, posInSlice) * env;
-                out.getWritePointer (1)[i] = sliceBuf.getSample (1, posInSlice) * env;
+                const int n = juce::jmin (chunk, baseLen - pos);
+                juce::dsp::AudioBlock<float> block (out.getArrayOfWritePointers(), 2, (size_t) pos, (size_t) n);
+                offlineReverb.process (juce::dsp::ProcessContextReplacing<float> (block));
             }
         }
-        else
-        {
-            // Repite exactamente 2, 4 u 8 veces antes de continuar con el audio normal
-            const int stutterLen = repeatCount * sliceLen;
-            const int restLen    = juce::jmax (0, baseLen - sliceLen);
-            const int maxOutCap  = previewCapacity > 0 ? previewCapacity
-                                                       : (int) std::ceil ((kMaxSampleSeconds + kMaxTailSeconds) * sr);
-            totalLen = juce::jmin (maxOutCap, stutterLen + restLen);
-            stutterTotalSamples = juce::jmin (totalLen, stutterLen);
 
-            juce::AudioBuffer<float> restBuf (2, juce::jmax (1, restLen));
-            if (restLen > 0)
-            {
-                for (int ch = 0; ch < 2; ++ch)
-                    restBuf.copyFrom (ch, 0, out, ch, sliceLen, restLen);
-            }
+        out.reverse (0, totalLen);
 
-            out.setSize (2, totalLen, false, true, false);
-            out.clear();
-
-            for (int i = 0; i < stutterTotalSamples; ++i)
-            {
-                const int posInSlice = i % sliceLen;
-                float env = 1.0f;
-
-                if (microFade > 0 && posInSlice < microFade)
-                    env *= 0.5f * (1.0f - std::cos (kPi * (float) posInSlice / (float) microFade));
-
-                const int remSlice = sliceLen - 1 - posInSlice;
-                if (microFade > 0 && remSlice < microFade)
-                    env *= 0.5f * (1.0f - std::cos (kPi * (float) remSlice / (float) microFade));
-
-                out.getWritePointer (0)[i] = sliceBuf.getSample (0, posInSlice) * env;
-                out.getWritePointer (1)[i] = sliceBuf.getSample (1, posInSlice) * env;
-            }
-
-            const int copyRest = juce::jmin (restLen, totalLen - stutterTotalSamples);
-            for (int i = 0; i < copyRest; ++i)
-            {
-                float env = 1.0f;
-                if (microFade > 0 && i < microFade)
-                    env *= 0.5f * (1.0f - std::cos (kPi * (float) i / (float) microFade));
-
-                out.getWritePointer (0)[stutterTotalSamples + i] = restBuf.getSample (0, i) * env;
-                out.getWritePointer (1)[stutterTotalSamples + i] = restBuf.getSample (1, i) * env;
-            }
-        }
-    }
-
-    // 3) Curva exponencial de subida (SWELL) + fades de borde de 5 ms
-    {
+        // Curva exponencial SWELL (0.0 -> 1.0) + fades de borde de 5 ms
+        const int edgeFade = juce::jmin (juce::roundToInt (kEdgeFadeSeconds * sr), totalLen / 4);
         const float k = 1.0f + 0.06f * swell;
         const float denom = std::exp (k) - 1.0f;
-        const float swellNorm = swell * 0.01f;
 
+        float* outL = out.getWritePointer (0);
+        float* outR = out.getWritePointer (1);
         for (int i = 0; i < totalLen; ++i)
         {
             const float t = ((float) i + 0.5f) / (float) totalLen;
-            const float expGain = (std::exp (k * t) - 1.0f) / denom;
-            float gain = (modeIdx == 0) ? expGain : ((1.0f - swellNorm) + swellNorm * expGain);
+            float gain = (std::exp (k * t) - 1.0f) / denom;
 
             if (edgeFade > 0 && i < edgeFade)
                 gain *= 0.5f * (1.0f - std::cos (kPi * (float) i / (float) edgeFade));
@@ -1059,8 +992,159 @@ bool BackVerbAudioProcessor::renderTrimmedOffline (juce::AudioBuffer<float>& out
             if (edgeFade > 0 && remaining < edgeFade)
                 gain *= 0.5f * (1.0f - std::cos (kPi * (float) remaining / (float) edgeFade));
 
-            out.getWritePointer (0)[i] *= gain;
-            out.getWritePointer (1)[i] *= gain;
+            outL[i] *= gain;
+            outR[i] *= gain;
+        }
+    }
+    else
+    {
+        // ---- MODO STUTTER RISER PROFESIONAL ----
+        // 1) Toma la sílaba inicial exacta según BPM (1/8, 1/16, 1/32) sobre el audio limpio original
+        const int sliceLen = juce::jlimit (64, segLen,
+                                           (int) std::round (kStutterQuarters[stutterRateIdx] * samplesPerQtr));
+        stutterSliceLen = sliceLen;
+        const int microFade = juce::jmin (juce::roundToInt (kMicroFadeSeconds * sr), sliceLen / 4);
+        const int repeatCount = kStutterRepeats[stutterRepeatsIdx];
+
+        juce::AudioBuffer<float> segBuf (2, segLen);
+        for (int ch = 0; ch < 2; ++ch)
+            segBuf.copyFrom (ch, 0, sampleBuffer, ch, start, segLen);
+
+        const float k = 1.5f + 0.06f * swell;
+        const float denom = std::exp (k) - 1.0f;
+
+        const float* segL = segBuf.getReadPointer (0);
+        const float* segR = segBuf.getReadPointer (1);
+
+        if (repeatCount == 0)
+        {
+            // LOOP continuo con subida exponencial SWELL (0.0 -> 1.0)
+            const int loopAudioLen = juce::jmin (maxOutCap, juce::jmax (segLen, sliceLen * 8));
+            const int postTail = useReverb ? juce::jmin (tail, juce::jmax (0, maxOutCap - loopAudioLen)) : 0;
+            totalLen = loopAudioLen + postTail;
+            stutterTotalSamples = loopAudioLen;
+
+            out.setSize (2, totalLen, false, true, false);
+            out.clear();
+
+            float* outL = out.getWritePointer (0);
+            float* outR = out.getWritePointer (1);
+            const int endFade = juce::jmin (juce::roundToInt (kEdgeFadeSeconds * sr), loopAudioLen / 4);
+
+            for (int i = 0; i < loopAudioLen; ++i)
+            {
+                const int posInSlice = i % sliceLen;
+                const float t = ((float) i + 0.5f) / (float) loopAudioLen;
+                float env = (std::exp (k * t) - 1.0f) / denom;
+
+                if (microFade > 0 && posInSlice < microFade)
+                    env *= 0.5f * (1.0f - std::cos (kPi * (float) posInSlice / (float) microFade));
+
+                const int remSlice = sliceLen - 1 - posInSlice;
+                if (microFade > 0 && remSlice < microFade)
+                    env *= 0.5f * (1.0f - std::cos (kPi * (float) remSlice / (float) microFade));
+
+                const int remAudio = loopAudioLen - 1 - i;
+                if (endFade > 0 && remAudio < endFade)
+                    env *= 0.5f * (1.0f - std::cos (kPi * (float) remAudio / (float) endFade));
+
+                outL[i] = segL[posInSlice] * env;
+                outR[i] = segR[posInSlice] * env;
+            }
+        }
+        else
+        {
+            // 2, 4 u 8 repeticiones con subida exponencial SWELL (0.0 -> 1.0) seguidas de la frase completa al 100%
+            const int stutterLen = repeatCount * sliceLen;
+            const int audioLen = juce::jmin (maxOutCap, stutterLen + segLen);
+            const int postTail = useReverb ? juce::jmin (tail, juce::jmax (0, maxOutCap - audioLen)) : 0;
+            totalLen = audioLen + postTail;
+            stutterTotalSamples = juce::jmin (audioLen, stutterLen);
+            const int phraseLen = juce::jmax (0, audioLen - stutterTotalSamples);
+
+            out.setSize (2, totalLen, false, true, false);
+            out.clear();
+
+            float* outL = out.getWritePointer (0);
+            float* outR = out.getWritePointer (1);
+
+            for (int i = 0; i < stutterTotalSamples; ++i)
+            {
+                const int posInSlice = i % sliceLen;
+                const float t = ((float) i + 0.5f) / (float) juce::jmax (1, stutterTotalSamples);
+                float env = (std::exp (k * t) - 1.0f) / denom;
+
+                if (microFade > 0 && posInSlice < microFade)
+                    env *= 0.5f * (1.0f - std::cos (kPi * (float) posInSlice / (float) microFade));
+
+                const int remSlice = sliceLen - 1 - posInSlice;
+                if (microFade > 0 && remSlice < microFade)
+                    env *= 0.5f * (1.0f - std::cos (kPi * (float) remSlice / (float) microFade));
+
+                outL[i] = segL[posInSlice] * env;
+                outR[i] = segR[posInSlice] * env;
+            }
+
+            if (phraseLen > 0)
+            {
+                const int endFade = juce::jmin (juce::roundToInt (kEdgeFadeSeconds * sr), phraseLen / 4);
+                for (int i = 0; i < phraseLen; ++i)
+                {
+                    float env = 1.0f;
+                    if (microFade > 0 && i < microFade)
+                        env *= 0.5f * (1.0f - std::cos (kPi * (float) i / (float) microFade));
+
+                    const int remPhrase = phraseLen - 1 - i;
+                    if (endFade > 0 && remPhrase < endFade)
+                        env *= 0.5f * (1.0f - std::cos (kPi * (float) remPhrase / (float) endFade));
+
+                    outL[stutterTotalSamples + i] = segL[i] * env;
+                    outR[stutterTotalSamples + i] = segR[i] * env;
+                }
+            }
+        }
+
+        // Reverb en paralelo con cola natural tras la frase completa (conservando pegada y definición de la sílaba)
+        if (useReverb && totalLen > 0)
+        {
+            juce::AudioBuffer<float> revBuf (2, totalLen);
+            for (int ch = 0; ch < 2; ++ch)
+                revBuf.copyFrom (ch, 0, out, ch, 0, totalLen);
+
+            constexpr int chunk = 512;
+            juce::dsp::Reverb offlineReverb;
+            offlineReverb.prepare ({ sr, (juce::uint32) chunk, 2 });
+            offlineReverb.setParameters (makeReverbParams (decay));
+
+            for (int pos = 0; pos < totalLen; pos += chunk)
+            {
+                const int n = juce::jmin (chunk, totalLen - pos);
+                juce::dsp::AudioBlock<float> block (revBuf.getArrayOfWritePointers(), 2, (size_t) pos, (size_t) n);
+                offlineReverb.process (juce::dsp::ProcessContextReplacing<float> (block));
+            }
+
+            const float* revL = revBuf.getReadPointer (0);
+            const float* revR = revBuf.getReadPointer (1);
+            float* outL = out.getWritePointer (0);
+            float* outR = out.getWritePointer (1);
+            const int endFade = juce::jmin (juce::roundToInt (kEdgeFadeSeconds * sr), totalLen / 4);
+
+            for (int i = 0; i < totalLen; ++i)
+            {
+                float l = outL[i] * 0.72f + revL[i] * 0.65f;
+                float r = outR[i] * 0.72f + revR[i] * 0.65f;
+
+                const int rem = totalLen - 1 - i;
+                if (endFade > 0 && rem < endFade)
+                {
+                    const float f = 0.5f * (1.0f - std::cos (kPi * (float) rem / (float) endFade));
+                    l *= f;
+                    r *= f;
+                }
+
+                outL[i] = l;
+                outR[i] = r;
+            }
         }
     }
 

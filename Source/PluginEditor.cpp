@@ -651,30 +651,10 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         const int numBins = (int) peakMax.size();
         const float w = juce::jmax (1.0f, b.getWidth());
         const float span = viewSpan();
-        const float stepPx = juce::jmax (1.2f, 1.5f * sc);
-
-        auto appendSmoothCurve = [] (juce::Path& path, const std::vector<juce::Point<float>>& pts, bool startNew)
-        {
-            if (pts.empty())
-                return;
-
-            if (startNew)
-                path.startNewSubPath (pts.front());
-            else
-                path.lineTo (pts.front());
-
-            if (pts.size() == 2)
-            {
-                path.lineTo (pts[1]);
-                return;
-            }
-
-            for (size_t i = 1; i + 1 < pts.size(); ++i)
-                path.quadraticTo (pts[i], (pts[i] + pts[i + 1]) * 0.5f);
-
-            if (pts.size() > 1)
-                path.lineTo (pts.back());
-        };
+        const float barW = juce::jmax (1.2f, 1.5f * sc);
+        const float gapW = juce::jmax (0.8f, 1.0f * sc);
+        const float barStride = barW + gapW;
+        const float barRadius = barW * 0.45f;
 
         auto sampleMinMax = [&] (float normCenter, float normHalfStep, float& outMin, float& outMax)
         {
@@ -704,51 +684,41 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
             outMax = mx;
         };
 
-        // ---- 1) Onda original suavizada (curva vectorial continua con degradado suave al centro)
+        // ---- 1) Onda original: barras verticales finas simétricas (fondo sutil cuando effectOn=true, protagonistas si effectOn=false)
         {
-            std::vector<juce::Point<float>> upperPts, lowerPts;
-            upperPts.reserve ((size_t) (w / stepPx) + 4);
-            lowerPts.reserve ((size_t) (w / stepPx) + 4);
+            const float normHalf = (barStride * 0.5f / w) * span;
+            const juce::Colour origCol = th.text.withAlpha (effectOn ? 0.22f : 0.88f);
+            const float minBarH = 1.5f * sc;
 
-            const float normHalf = (stepPx * 0.5f / w) * span;
-            for (float x = 0.0f; x <= w; x += stepPx)
+            if (! effectOn)
             {
-                const float xc = juce::jmin (w, x);
-                const float norm = viewStartNorm + (xc / w) * span;
+                g.setColour (th.text.withAlpha (0.08f));
+                for (float x = 0.0f; x + barW <= w + 0.5f; x += barStride)
+                {
+                    const float norm = viewStartNorm + ((x + barW * 0.5f) / w) * span;
+                    float mn = 0.0f, mx = 0.0f;
+                    sampleMinMax (norm, normHalf, mn, mx);
+                    const float amp = juce::jmax (std::abs (mn), std::abs (mx));
+                    const float barH = juce::jmax (minBarH, amp * halfH * 2.0f);
+                    g.fillRoundedRectangle (b.getX() + x - 1.5f * sc, midY - barH * 0.5f - 2.5f * sc,
+                                            barW + 3.0f * sc, barH + 5.0f * sc, (barW + 3.0f * sc) * 0.5f);
+                }
+            }
+
+            g.setColour (origCol);
+            for (float x = 0.0f; x + barW <= w + 0.5f; x += barStride)
+            {
+                const float norm = viewStartNorm + ((x + barW * 0.5f) / w) * span;
                 float mn = 0.0f, mx = 0.0f;
                 sampleMinMax (norm, normHalf, mn, mx);
 
-                const float px = b.getX() + xc;
-                upperPts.emplace_back (px, midY - mx * halfH);
-                lowerPts.emplace_back (px, midY - mn * halfH);
-                if (x >= w)
-                    break;
-            }
-
-            if (upperPts.size() >= 2)
-            {
-                juce::Path origUpper, origLower, origFill;
-                appendSmoothCurve (origUpper, upperPts, true);
-                appendSmoothCurve (origLower, lowerPts, true);
-                appendSmoothCurve (origFill,  upperPts, true);
-
-                std::vector<juce::Point<float>> revLower (lowerPts.rbegin(), lowerPts.rend());
-                appendSmoothCurve (origFill, revLower, false);
-                origFill.closeSubPath();
-
-                juce::ColourGradient origGrad (th.text.withAlpha (effectOn ? 0.14f : 0.34f), b.getCentreX(), midY - halfH,
-                                               th.text.withAlpha (effectOn ? 0.14f : 0.34f), b.getCentreX(), midY + halfH, false);
-                origGrad.addColour (0.5, th.text.withAlpha (0.03f));
-                g.setGradientFill (origGrad);
-                g.fillPath (origFill);
-
-                g.setColour (th.text.withAlpha (effectOn ? 0.34f : 0.88f));
-                g.strokePath (origUpper, juce::PathStrokeType (1.1f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-                g.strokePath (origLower, juce::PathStrokeType (1.1f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                const float amp = juce::jmax (std::abs (mn), std::abs (mx));
+                const float barH = juce::jmax (minBarH, amp * halfH * 2.0f);
+                g.fillRoundedRectangle (b.getX() + x, midY - barH * 0.5f, barW, barH, barRadius);
             }
         }
 
-        // ---- 2) Onda resultante procesada: curva vectorial continua + degradado suave + brillo neón equilibrado
+        // ---- 2) Onda resultante procesada: barras verticales finas simétricas + brillo neón difuminado suave
         if (effectOn)
         {
             const int binStart = juce::jlimit (0, numBins - 1, juce::roundToInt (trimStart * (float) (numBins - 1)));
@@ -756,9 +726,8 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
             const int binSpan  = juce::jmax (1, binEnd - binStart);
             const float trimSpan = juce::jmax (0.0001f, trimEnd - trimStart);
 
-            const float k = 1.0f + 0.06f * swell;
+            const float k = (modeIndex == 1 ? 1.5f : 1.0f) + 0.06f * swell;
             const float denom = std::exp (k) - 1.0f;
-            const float swellNorm = swell * 0.01f;
             const float decayBlend = juce::jlimit (0.0f, 0.75f, (decay - 0.2f) / 7.8f * 0.65f);
 
             static constexpr int stutterCycles[3] = { 4, 8, 16 };
@@ -771,39 +740,47 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
             const float xStart = juce::jmax (0.0f, normToX (trimStart));
             const float xEnd   = juce::jmin (w,    normToX (trimEnd));
 
-            if (xEnd > xStart + 1.0f)
+            if (xEnd > xStart + barW)
             {
-                std::vector<juce::Point<float>> procUpperPts, procLowerPts;
-                procUpperPts.reserve ((size_t) ((xEnd - xStart) / stepPx) + 4);
-                procLowerPts.reserve ((size_t) ((xEnd - xStart) / stepPx) + 4);
+                struct WaveBar { float x; float halfBarH; };
+                std::vector<WaveBar> bars;
+                bars.reserve ((size_t) ((xEnd - xStart) / barStride) + 4);
 
-                const float srcStepBins = (stepPx / w) * (span / trimSpan) * (float) binSpan;
+                const float srcStepBins = (barStride / w) * (span / trimSpan) * (float) binSpan;
+                const float stutterVisualFrac = repCount > 0
+                    ? (float) repCount / (float) (repCount + stutCount)
+                    : 1.0f;
 
-                for (float x = xStart; ; x += stepPx)
+                const float firstX = std::ceil (xStart / barStride) * barStride;
+                for (float x = firstX; x + barW <= xEnd + 0.5f; x += barStride)
                 {
-                    const float xc = juce::jmin (xEnd, x);
-                    const float norm = viewStartNorm + (xc / w) * span;
+                    const float norm = viewStartNorm + ((x + barW * 0.5f) / w) * span;
                     const float t = juce::jlimit (0.0f, 1.0f, (norm - trimStart) / trimSpan);
 
                     float fSrcBin = (float) binStart;
+                    float envGain = 1.0f;
+
                     if (modeIndex == 0)
                     {
                         fSrcBin = (float) binStart + (1.0f - t) * (float) (binSpan - 1);
+                        envGain = (std::exp (k * t) - 1.0f) / denom;
                     }
                     else
                     {
                         const int sliceBins = juce::jmax (2, binSpan / stutCount);
-                        const float cyclePos = t * (float) stutCount;
-                        if (repCount == 0 || cyclePos < (float) repCount)
+                        if (repCount == 0 || t < stutterVisualFrac)
                         {
+                            const float stutT = repCount == 0 ? t : (t / juce::jmax (0.0001f, stutterVisualFrac));
+                            const float cyclePos = stutT * (float) (repCount == 0 ? stutCount : repCount);
                             const float slicePhase = std::fmod (cyclePos, 1.0f);
                             fSrcBin = (float) binStart + slicePhase * (float) (sliceBins - 1);
+                            envGain = (std::exp (k * stutT) - 1.0f) / denom;
                         }
                         else
                         {
-                            const float afterFrac = (cyclePos - (float) repCount) / (float) stutCount;
-                            fSrcBin = juce::jlimit ((float) binStart, (float) (binEnd - 1),
-                                                    (float) (binStart + sliceBins) + afterFrac * (float) (binSpan - 1));
+                            const float phraseT = (t - stutterVisualFrac) / juce::jmax (0.0001f, 1.0f - stutterVisualFrac);
+                            fSrcBin = (float) binStart + phraseT * (float) (binSpan - 1);
+                            envGain = 1.0f;
                         }
                     }
 
@@ -834,54 +811,76 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
                         peakAmp = peakAmp * (1.0f - decayBlend) + juce::jmax (peakAmp, nAmp) * decayBlend;
                     }
 
-                    const float expGain = (std::exp (k * t) - 1.0f) / denom;
-                    float envGain = (modeIndex == 0) ? expGain : ((1.0f - swellNorm) + swellNorm * expGain);
-
                     if (tremCount > 0)
                     {
                         const float tremPhase = std::fmod (t * (float) tremCount, 1.0f);
                         envGain *= 0.15f + 0.85f * 0.5f * (1.0f - std::cos (juce::MathConstants<float>::twoPi * tremPhase));
                     }
 
-                    const float amp = juce::jlimit (0.0f, 1.0f, peakAmp * envGain) * halfH;
-                    const float px = b.getX() + xc;
-                    procUpperPts.emplace_back (px, midY - amp);
-                    procLowerPts.emplace_back (px, midY + amp);
-
-                    if (xc >= xEnd)
-                        break;
+                    const float halfBar = juce::jmax (1.0f * sc, juce::jlimit (0.0f, 1.0f, peakAmp * envGain) * halfH);
+                    bars.push_back ({ b.getX() + x, halfBar });
                 }
 
-                if (procUpperPts.size() >= 2)
+                if (! bars.empty())
                 {
-                    juce::Path procUpper, procLower, procFill;
-                    appendSmoothCurve (procUpper, procUpperPts, true);
-                    appendSmoothCurve (procLower, procLowerPts, true);
-                    appendSmoothCurve (procFill,  procUpperPts, true);
+                    // Brillo neón difuminado suave detrás de las barras (sin contornos duros ni trazos huecos)
+                    auto buildGlowSilhouette = [&] (float extraPadY)
+                    {
+                        juce::Path p;
+                        std::vector<juce::Point<float>> topPts, botPts;
+                        topPts.reserve (bars.size());
+                        botPts.reserve (bars.size());
 
-                    std::vector<juce::Point<float>> revProcLower (procLowerPts.rbegin(), procLowerPts.rend());
-                    appendSmoothCurve (procFill, revProcLower, false);
-                    procFill.closeSubPath();
+                        for (const auto& bar : bars)
+                        {
+                            const float cx = bar.x + barW * 0.5f;
+                            const float h  = bar.halfBarH + extraPadY;
+                            topPts.emplace_back (cx, midY - h);
+                            botPts.emplace_back (cx, midY + h);
+                        }
 
-                    // Relleno degradado suave hacia el centro
-                    juce::ColourGradient procGrad (th.accent.withAlpha (0.38f), b.getCentreX(), midY - halfH,
-                                                   th.accent.withAlpha (0.38f), b.getCentreX(), midY + halfH, false);
-                    procGrad.addColour (0.5, th.accent.withAlpha (0.05f));
-                    g.setGradientFill (procGrad);
-                    g.fillPath (procFill);
+                        p.startNewSubPath (topPts.front());
+                        for (size_t i = 1; i + 1 < topPts.size(); ++i)
+                            p.quadraticTo (topPts[i], (topPts[i] + topPts[i + 1]) * 0.5f);
+                        p.lineTo (topPts.back());
 
-                    // Contorno con brillo neón equilibrado (4.5 px @ 0.16, 2.2 px @ 0.30, línea principal 1.4 px)
-                    juce::Path procStroke (procUpper);
-                    procStroke.addPath (procLower);
+                        for (size_t i = botPts.size(); i-- > 0;)
+                        {
+                            if (i == botPts.size() - 1 || i == 0)
+                                p.lineTo (botPts[i]);
+                            else
+                                p.quadraticTo (botPts[i], (botPts[i] + botPts[i - 1]) * 0.5f);
+                        }
+                        p.closeSubPath();
+                        return p;
+                    };
 
-                    g.setColour (th.accent.withAlpha (0.16f));
-                    g.strokePath (procStroke, juce::PathStrokeType (4.5f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                    if (bars.size() >= 2)
+                    {
+                        g.setColour (th.accent.withAlpha (0.06f));
+                        g.fillPath (buildGlowSilhouette (7.5f * sc));
 
-                    g.setColour (th.accent.withAlpha (0.30f));
-                    g.strokePath (procStroke, juce::PathStrokeType (2.2f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                        g.setColour (th.accent.withAlpha (0.14f));
+                        g.fillPath (buildGlowSilhouette (3.0f * sc));
+                    }
+                    else
+                    {
+                        const auto& bar = bars.front();
+                        g.setColour (th.accent.withAlpha (0.06f));
+                        g.fillRoundedRectangle (bar.x - 4.0f * sc, midY - bar.halfBarH - 7.5f * sc,
+                                                barW + 8.0f * sc, (bar.halfBarH + 7.5f * sc) * 2.0f, 5.0f * sc);
+                        g.setColour (th.accent.withAlpha (0.14f));
+                        g.fillRoundedRectangle (bar.x - 2.0f * sc, midY - bar.halfBarH - 3.0f * sc,
+                                                barW + 4.0f * sc, (bar.halfBarH + 3.0f * sc) * 2.0f, 3.0f * sc);
+                    }
 
-                    g.setColour (th.accent.brighter (0.28f).withAlpha (0.98f));
-                    g.strokePath (procStroke, juce::PathStrokeType (1.4f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                    // Barras verticales finas y densas simétricas sobre el resplandor neón
+                    g.setColour (th.accent.brighter (0.18f).withAlpha (0.98f));
+                    for (const auto& bar : bars)
+                    {
+                        g.fillRoundedRectangle (bar.x, midY - bar.halfBarH,
+                                                barW, bar.halfBarH * 2.0f, barRadius);
+                    }
                 }
             }
         }
