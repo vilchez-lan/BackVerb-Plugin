@@ -195,15 +195,12 @@ namespace BackVerbUI
             const float corner = 10.0f * scale;
             const float shadowOff = 4.0f * scale;
 
-            // Sombra dura desplazada (+4px X e Y, estilo cómic urbano)
             g.setColour (juce::Colours::black);
             g.fillRoundedRectangle (r.translated (shadowOff, shadowOff), corner);
 
-            // Fondo del panel (semi-translúcido alpha 0.72 cuando hay imagen de fondo)
             g.setColour (bgImageActive ? theme.panel.withAlpha (0.72f) : theme.panel);
             g.fillRoundedRectangle (r, corner);
 
-            // Borde negro nítido de 2.0f px
             g.setColour (juce::Colours::black);
             g.drawRoundedRectangle (r.reduced (0.5f), corner, 2.0f);
         }
@@ -226,13 +223,11 @@ namespace BackVerbUI
             const float angle = startAngle + sliderPos * (endAngle - startAngle);
             const bool active = slider.isMouseOverOrDragging();
 
-            // pista
             juce::Path track;
             track.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, startAngle, endAngle, true);
             g.setColour (theme.track);
             g.strokePath (track, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-            // arco de valor con resplandor
             if (sliderPos > 0.001f)
             {
                 juce::Path value;
@@ -244,12 +239,10 @@ namespace BackVerbUI
                 g.strokePath (value, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             }
 
-            // sombra dura bajo el cuerpo de la perilla
             const float bodyR = arcR - stroke * 1.3f;
             g.setColour (juce::Colours::black);
             g.fillEllipse (centre.x - bodyR + 2.0f, centre.y - bodyR + 2.0f, bodyR * 2.0f, bodyR * 2.0f);
 
-            // cuerpo
             juce::ColourGradient body (theme.panel.brighter (0.15f), centre.x, centre.y - bodyR,
                                        theme.panel.darker (0.25f), centre.x, centre.y + bodyR, false);
             g.setGradientFill (body);
@@ -257,14 +250,12 @@ namespace BackVerbUI
             g.setColour (active ? theme.accent : juce::Colours::black);
             g.drawEllipse (centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f, bodyR * 2.0f, 1.5f);
 
-            // indicador (línea desde el centro hacia el borde)
             const float w = juce::jmax (2.5f, bodyR * 0.11f);
             juce::Path indicator;
             indicator.addRoundedRectangle (-w * 0.5f, -bodyR * 0.80f, w, bodyR * 0.50f, w * 0.5f);
             g.setColour (theme.accent);
             g.fillPath (indicator, juce::AffineTransform::rotation (angle).translated (centre.x, centre.y));
 
-            // punto central
             const float dot = juce::jmax (2.0f, bodyR * 0.09f);
             g.setColour (theme.textDim.withAlpha (0.8f));
             g.fillEllipse (centre.x - dot, centre.y - dot, dot * 2.0f, dot * 2.0f);
@@ -317,7 +308,6 @@ namespace BackVerbUI
             const float corner = isCompact ? 5.0f : r.getHeight() * 0.44f;
             const float sh = isCompact ? 1.2f : 1.8f;
 
-            // sombra sutil desplazada
             g.setColour (juce::Colours::black.withAlpha (0.85f));
             g.fillRoundedRectangle (r.translated (sh, sh), corner);
 
@@ -357,7 +347,6 @@ namespace BackVerbUI
 
                 auto bounds = button.getLocalBounds().toFloat();
 
-                // Iconos vectoriales finos para REC y PLAY/STOP
                 if (button.getProperties().contains ("record"))
                 {
                     const float dotD = 5.5f * sc;
@@ -414,7 +403,7 @@ namespace BackVerbUI
         }
 
         //----------------------------------------------------------------------
-        // Bypass: pastilla fina con LED ámbar cuando está activo y borde 1.2 px
+        // Bypass: pastilla compacta con LED ámbar cuando está activo y borde 1.2 px
         void drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
                                bool highlighted, bool /*down*/) override
         {
@@ -423,19 +412,19 @@ namespace BackVerbUI
             const bool bypassed = button.getToggleState();
 
             g.setColour (juce::Colours::black.withAlpha (0.85f));
-            g.fillRoundedRectangle (r.translated (1.5f, 1.5f), h * 0.5f);
+            g.fillRoundedRectangle (r.translated (1.4f, 1.4f), h * 0.5f);
 
             g.setColour (highlighted ? theme.raised.brighter (0.12f) : theme.raised.withAlpha (0.92f));
             g.fillRoundedRectangle (r, h * 0.5f);
             g.setColour (bypassed ? theme.bypassLed : (highlighted ? theme.accent.withAlpha (0.85f) : juce::Colours::black));
             g.drawRoundedRectangle (r.reduced (0.4f), h * 0.5f, 1.2f);
 
-            auto led = juce::Rectangle<float> (h * 0.27f, h * 0.27f)
-                           .withCentre ({ r.getX() + h * 0.48f, r.getCentreY() });
+            auto led = juce::Rectangle<float> (h * 0.25f, h * 0.25f)
+                           .withCentre ({ r.getX() + h * 0.42f, r.getCentreY() });
             if (bypassed)
             {
                 g.setColour (theme.bypassLed.withAlpha (0.35f));
-                g.fillEllipse (led.expanded (3.0f));
+                g.fillEllipse (led.expanded (2.5f));
                 g.setColour (theme.bypassLed);
             }
             else
@@ -445,8 +434,10 @@ namespace BackVerbUI
             g.fillEllipse (led);
 
             g.setColour (bypassed ? theme.text : (highlighted ? theme.text : theme.textDim));
-            g.setFont (Fonts::mono (h * 0.39f, true));
-            g.drawText (button.getButtonText(), r.withTrimmedLeft (h * 0.78f), juce::Justification::centred, false);
+            g.setFont (Fonts::mono (h * 0.36f, true));
+            g.drawFittedText (button.getButtonText(),
+                              r.withTrimmedLeft (h * 0.68f).reduced (2.0f, 0.0f).toNearestInt(),
+                              juce::Justification::centred, 1);
         }
 
         //----------------------------------------------------------------------
@@ -459,34 +450,34 @@ namespace BackVerbUI
             const bool lit = isButtonDown || box.isMouseOver (true) || box.hasKeyboardFocus (true);
 
             g.setColour (juce::Colours::black.withAlpha (0.85f));
-            g.fillRoundedRectangle (r.translated (1.5f, 1.5f), corner);
+            g.fillRoundedRectangle (r.translated (1.4f, 1.4f), corner);
 
             g.setColour (lit ? theme.raised.brighter (0.10f) : theme.raised.withAlpha (0.92f));
             g.fillRoundedRectangle (r, corner);
             g.setColour (lit ? theme.accent.withAlpha (0.85f) : juce::Colours::black);
             g.drawRoundedRectangle (r, corner, 1.2f);
 
-            const float cx = (float) width - (float) height * 0.55f;
+            const float cx = (float) width - (float) height * 0.50f;
             const float cy = (float) height * 0.5f;
-            const float a = (float) height * 0.12f;
+            const float a = (float) height * 0.11f;
             juce::Path arrow;
             arrow.startNewSubPath (cx - a * 1.4f, cy - a * 0.6f);
             arrow.lineTo (cx, cy + a * 0.8f);
             arrow.lineTo (cx + a * 1.4f, cy - a * 0.6f);
             g.setColour (theme.accent);
-            g.strokePath (arrow, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath (arrow, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
         juce::Font getComboBoxFont (juce::ComboBox& box) override
         {
-            return Fonts::ui ((float) box.getHeight() * 0.44f, true);
+            return Fonts::ui ((float) box.getHeight() * 0.42f, true);
         }
 
         void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
         {
             const int h = box.getHeight();
-            label.setBounds (juce::roundToInt ((float) h * 0.35f), 1,
-                             box.getWidth() - juce::roundToInt ((float) h * 1.15f), h - 2);
+            label.setBounds (juce::roundToInt ((float) h * 0.30f), 1,
+                             box.getWidth() - juce::roundToInt ((float) h * 1.05f), h - 2);
             label.setFont (getComboBoxFont (box));
             label.setJustificationType (juce::Justification::centredLeft);
         }

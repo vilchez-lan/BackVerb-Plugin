@@ -12,11 +12,11 @@
 #include "Parameters.h"
 
 //==============================================================================
-// Visualizador v3.0:
+// Visualizador v3.1:
 // - Reposo: fondo negro (#0D0D0D) con rejilla cuadriculada limpia y vacía
 // - Grabación (REC): pulso rojo y barra de progreso (máx. 30 s)
 // - Muestra cargada: onda original tenue (alpha 0.25) + forma de onda procesada
-//   en vivo según SWELL, DECAY, MODE, TREMOLO y marcadores Start/End
+//   en vivo según SWELL, DECAY, MODE, TREMOLO, effectOn y marcadores Start/End
 // - Auto-Zoom automático al soltar el recorte (trimStart..trimEnd + 8% margen),
 //   zoom horizontal centrado en el cursor, pan/scrollbar y lectura exacta de tiempo
 // - Hereda de FileDragAndDropTarget (.wav, .aif, .aiff, .mp3, .flac)
@@ -30,6 +30,7 @@ public:
     void setMode (int newModeIndex);        // 0 = REVERSE, 1 = STUTTER
     void setStutterRate (int newRateIndex); // 0 = 1/8, 1 = 1/16, 2 = 1/32
     void setTremolo (int newTremoloIndex);  // 0 = OFF, 1 = 1/8, 2 = 1/16, 3 = 1/32
+    void setEffectOn (bool isOn);
 
     // ---- modo muestra
     void setPeaks (std::vector<float> mins, std::vector<float> maxs);
@@ -43,8 +44,6 @@ public:
     void resetZoom();                                                   // restaura viewStartNorm=0, viewEndNorm=1
     void autoFitSelection();                                            // encuadra trimStart..trimEnd + 8% margen
     bool isZoomed() const noexcept { return viewStartNorm > 0.001f || viewEndNorm < 0.999f; }
-    float currentZoom() const noexcept { return 1.0f / juce::jmax (0.001f, viewEndNorm - viewStartNorm); }
-
 
     std::function<void (float, float)> onTrimChanged;                   // (start, end)
     std::function<void()> onTrimReleased;                               // al soltar marcador Start/End
@@ -89,6 +88,7 @@ private:
     int modeIndex = 0;
     int stutterRateIndex = 1;
     int tremoloIndex = 0;
+    bool effectOn = true;
 
     std::vector<float> peakMin, peakMax;
     float trimStart = 0.0f, trimEnd = 1.0f;
@@ -107,6 +107,37 @@ private:
 
     Drag activeDrag = Drag::none;
     bool fileDragOver = false;
+};
+
+//==============================================================================
+// Control numérico arrastrable / editable para BPM (40.0 - 240.0 BPM)
+class BpmControl : public juce::Component
+{
+public:
+    BpmControl();
+
+    void setDisplayBpm (double bpm, bool isSyncedToHost);
+    std::function<void (double)> onManualBpmCommitted;
+
+    void paint (juce::Graphics& g) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
+    void mouseUp (const juce::MouseEvent& e) override;
+    void mouseDoubleClick (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+
+private:
+    void beginTextEdit();
+    void commitTextEdit();
+
+    double currentBpm = 120.0;
+    bool synced = true;
+    double dragStartBpm = 120.0;
+    bool didDrag = false;
+    std::unique_ptr<juce::TextEditor> editor;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BpmControl)
 };
 
 //==============================================================================
@@ -184,8 +215,6 @@ public:
 
     void paint (juce::Graphics& g) override;
     void resized() override;
-    float currentZoom() const noexcept { return display.currentZoom(); }
-
 
 private:
     void applyPreset (int index);
@@ -204,7 +233,7 @@ private:
     void applyAutoColorFromImage();
     static juce::Colour extractVibrantColour (const juce::Image& image);
 
-    // ---- sample v2.0 / v3.0
+    // ---- sample v2.0 / v3.1
     void refreshSampleDisplay();
     void toggleRecording();
     void togglePreview();
@@ -212,6 +241,7 @@ private:
     void loadSampleFile (const juce::File& file);
 
     void updateModeControlVisuals();
+    void updateTempoDisplay();
     void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override;
     void valueTreeRedirected (juce::ValueTree&) override;
     void handleAsyncUpdate() override;
@@ -234,10 +264,11 @@ private:
     juce::TextButton modeStutterBtn { "STUTTER" };
     std::array<juce::TextButton, 3> stutterButtons;
     juce::ComboBox presetBox;
-    juce::ToggleButton bypassButton { "BYPASS" };
     PaletteButton paletteButton;
+    juce::TextButton effectOnButton { "ON" };
+    juce::ToggleButton bypassButton { "BYPASS" };
 
-    // visualizador, barra de herramientas compacta, sync y tremolo
+    // visualizador, barra de herramientas compacta, sync, tremolo y tempo
     ReverseEnvelopeDisplay display;
     juce::TextButton fullButton { "FULL" };
     juce::TextButton recButton  { "REC" };
@@ -249,6 +280,10 @@ private:
 
     std::array<juce::TextButton, 4> syncButtons;
     std::array<juce::TextButton, 4> tremoloButtons;
+    juce::TextButton tempoSyncButton { "SYNC" };
+    BpmControl bpmControl;
+    bool isTempoSynced = true;
+    double currentManualBpm = 120.0;
 
     // perillas
     KnobComponent decayKnob;
@@ -264,6 +299,9 @@ private:
     std::unique_ptr<juce::ParameterAttachment> modeAttachment;
     std::unique_ptr<juce::ParameterAttachment> stutterAttachment;
     std::unique_ptr<juce::ParameterAttachment> tremoloAttachment;
+    std::unique_ptr<juce::ParameterAttachment> effectOnAttachment;
+    std::unique_ptr<juce::ParameterAttachment> tempoSyncAttachment;
+    std::unique_ptr<juce::ParameterAttachment> manualBpmAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BackVerbAudioProcessorEditor)
 };

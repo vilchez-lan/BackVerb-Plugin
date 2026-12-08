@@ -15,6 +15,9 @@ namespace BackVerb
         inline constexpr const char* mode        = "mode";
         inline constexpr const char* stutterRate = "stutterRate";
         inline constexpr const char* tremolo     = "tremolo";
+        inline constexpr const char* effectOn    = "effectOn";
+        inline constexpr const char* tempoSync   = "tempoSync";
+        inline constexpr const char* manualBpm   = "manualBpm";
     }
 
     // Úsalo en el constructor del procesador:
@@ -73,6 +76,20 @@ namespace BackVerb
         layout.add (std::make_unique<AudioParameterChoice> (
             ParameterID { ParamID::tremolo, 1 }, "Tremolo",
             StringArray { "OFF", "1/8", "1/16", "1/32" }, 0));
+
+        // EFFECT ON (v3.1): ON = procesado completo, OFF = escucha limpia del sample original
+        layout.add (std::make_unique<AudioParameterBool> (
+            ParameterID { ParamID::effectOn, 1 }, "Effect On", true));
+
+        // TEMPO SYNC (v3.1): true = BPM del host/DAW, false = BPM manual
+        layout.add (std::make_unique<AudioParameterBool> (
+            ParameterID { ParamID::tempoSync, 1 }, "Tempo Sync", true));
+
+        // MANUAL BPM (v3.1): 40.0 - 240.0 BPM (paso 0.1)
+        layout.add (std::make_unique<AudioParameterFloat> (
+            ParameterID { ParamID::manualBpm, 1 }, "Manual BPM",
+            NormalisableRange<float> (40.0f, 240.0f, 0.1f), 120.0f,
+            AudioParameterFloatAttributes().withLabel ("BPM")));
 
         return layout;
     }

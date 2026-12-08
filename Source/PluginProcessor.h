@@ -52,7 +52,7 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     //==========================================================================
-    // v2.0 / v3.0 - Sample, recorte, preescucha y exportación.
+    // v2.0 / v3.1 - Sample, recorte, preescucha y exportación.
     // Estas funciones se llaman SOLO desde el hilo de mensajes; el hilo de audio
     // únicamente toca atómicos y buffers preasignados.
     bool startRecording();
@@ -70,7 +70,7 @@ public:
     float getTrimStart() const noexcept { return trimStart.load(); }
     float getTrimEnd() const noexcept   { return trimEnd.load(); }
 
-    bool startPreview();                                    // renderiza el recorte y lo reproduce
+    bool startPreview();                                    // renderiza el recorte (limpio si effectOn=OFF)
     void stopPreview();
     bool isPreviewing() const noexcept { return previewing.load(); }
     float getPreviewProgress() const noexcept;
@@ -100,10 +100,10 @@ private:
                        int modeIdx,
                        int stutterSliceLen,
                        double tremCycleSamples,
-                       double ppqAtBlockStart,
+                       double ppqAtChunkStart,
                        double samplesPerQuarter,
                        bool hostRunning) noexcept;
-    bool renderTrimmedOffline (juce::AudioBuffer<float>& out) const;
+    bool renderTrimmedOffline (juce::AudioBuffer<float>& out, bool applyEffects) const;
 
     // Punteros atómicos a los parámetros (lectura lock-free en el hilo de audio)
     std::atomic<float>* decayParam       = nullptr;
@@ -115,6 +115,9 @@ private:
     std::atomic<float>* modeParam        = nullptr;
     std::atomic<float>* stutterRateParam = nullptr;
     std::atomic<float>* tremoloParam     = nullptr;
+    std::atomic<float>* effectOnParam    = nullptr;
+    std::atomic<float>* tempoSyncParam   = nullptr;
+    std::atomic<float>* manualBpmParam   = nullptr;
 
     // DSP en tiempo real
     juce::dsp::Reverb reverb;
@@ -128,6 +131,7 @@ private:
     // Suavizados
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         mixSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         bypassSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         effectOnSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         swellSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> cutoffSmoothed;
 
@@ -154,10 +158,10 @@ private:
     std::atomic<double> lastHostBpm { 120.0 };
 
     //==========================================================================
-    // v2.0 / v3.0 - Buffers y estado compartido con el hilo de audio
+    // Buffers y estado compartido con el hilo de audio
     juce::AudioFormatManager formatManager;
     juce::AudioBuffer<float> sampleBuffer;     // 2 canales, hasta 30 s (preasignado)
-    juce::AudioBuffer<float> previewBuffer;    // render procesado para la preescucha (preasignado)
+    juce::AudioBuffer<float> previewBuffer;    // render procesado o limpio para preescucha (preasignado)
     int maxSampleSamples = 0;
     int previewCapacity  = 0;
 
