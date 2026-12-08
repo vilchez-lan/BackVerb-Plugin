@@ -902,8 +902,9 @@ BpmControl::BpmControl()
 {
     setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
     setRepaintsOnMouseActivity (true);
-    setTooltip ("Drag vertically, scroll, or click to enter Manual BPM (double-click resets to 120.0)");
+    
 }
+
 
 void BpmControl::setDisplayBpm (double bpm, bool isSyncedToHost)
 {
