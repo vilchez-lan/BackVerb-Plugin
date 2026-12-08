@@ -1352,7 +1352,7 @@ void KnobComponent::paint (juce::Graphics& g)
     drawBrutalistText (g,
                        title,
                        juce::Rectangle<float> (0.0f, 0.0f, (float) getWidth(), h * 0.16f),
-                       Fonts::ui (juce::jmax (10.0f, h * 0.105f), true).withExtraKerningFactor (0.14f),
+                       Fonts::ui (juce::jmax (10.0f, h * 0.105f), true, 0.12f),
                        withStroke ? juce::Colours::white : th.textDim,
                        juce::Justification::centred,
                        withStroke,
@@ -1940,8 +1940,8 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
 
         drawBrutalistText (g,
                            "BACKVERB",
-                           juce::Rectangle<float> (51.0f * s, headerPanel.getY(), 96.0f * s, headerPanel.getHeight()),
-                           juce::Font (juce::FontOptions (16.5f * s, juce::Font::bold).withKerningFactor (0.10f)),
+                           juce::Rectangle<float> (51.0f * s, headerPanel.getY(), 97.0f * s, headerPanel.getHeight()),
+                           Fonts::ui (15.5f * s, true, 0.16f),
                            hasBg ? juce::Colours::white : th.text,
                            juce::Justification::centredLeft,
                            hasBg,
@@ -1951,7 +1951,7 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
     // ---- etiqueta "REPEATS" junto a los botones 2 / 4 / 8 / ∞ en la cabecera
     {
         const bool isStutter = modeStutterBtn.getToggleState();
-        const auto repFont = juce::Font (juce::FontOptions (10.0f * s, juce::Font::bold).withKerningFactor (0.12f));
+        const auto repFont = Fonts::ui (10.0f * s, true, 0.10f);
         const auto repCol  = (hasBg ? juce::Colours::white : th.textDim).withAlpha (isStutter ? 1.0f : 0.42f);
 
         drawBrutalistText (g,
@@ -1961,7 +1961,7 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
     }
 
     // ---- etiquetas de la sección TRANSITION, TREMOLO, VOCAL FX y TEMPO + separador vertical
-    const auto labelFont = juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold).withKerningFactor (0.12f));
+    const auto labelFont = Fonts::ui (11.0f * s, true, 0.10f);
     const auto labelCol  = hasBg ? juce::Colours::white : th.textDim;
 
     drawBrutalistText (g,
@@ -2554,7 +2554,7 @@ void DragWavButton::paint (juce::Graphics& g)
                            gy + (float) row * 3.2f * sc - dotR, dotR * 2.0f, dotR * 2.0f);
 
     g.setColour (th.text);
-    g.setFont (Fonts::ui (10.5f * sc, true).withExtraKerningFactor (0.04f));
+    g.setFont (Fonts::ui (10.5f * sc, true, 0.06f));
     g.drawText ("DRAG WAV", r.withTrimmedLeft (10.5f * sc), juce::Justification::centred, false);
 }
 

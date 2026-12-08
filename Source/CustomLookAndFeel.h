@@ -95,22 +95,54 @@ namespace BackVerbUI
     //==============================================================================
     namespace Fonts
     {
-        inline juce::Font ui (float height, bool bold = false)
+        inline const juce::String& uiTypeface()
         {
-            return juce::Font (juce::FontOptions (height, bold ? juce::Font::bold : juce::Font::plain));
+            static const juce::String name = []
+            {
+                const auto names = juce::Font::findAllTypefaceNames();
+                if (names.contains ("Bahnschrift"))
+                    return juce::String ("Bahnschrift");
+                if (names.contains ("Segoe UI"))
+                    return juce::String ("Segoe UI");
+                return juce::Font::getDefaultSansSerifFontName();
+            }();
+            return name;
         }
 
-        // Monoespaciada: cifras tabulares para lecturas numéricas
-        inline juce::Font mono (float height, bool bold = false)
+        inline const juce::String& monoTypeface()
         {
-            return juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(),
+            static const juce::String name = []
+            {
+                const auto names = juce::Font::findAllTypefaceNames();
+                if (names.contains ("Cascadia Code"))
+                    return juce::String ("Cascadia Code");
+                if (names.contains ("Consolas"))
+                    return juce::String ("Consolas");
+                return juce::Font::getDefaultMonospacedFontName();
+            }();
+            return name;
+        }
+
+        inline juce::Font ui (float height, bool bold = false, float kerning = 0.08f)
+        {
+            return juce::Font (juce::FontOptions (uiTypeface(),
                                                   height,
-                                                  bold ? juce::Font::bold : juce::Font::plain));
+                                                  bold ? juce::Font::bold : juce::Font::plain)
+                                   .withKerningFactor (kerning));
+        }
+
+        // Monoespaciada estilizada y ligera para cifras tabulares precisas (sin negrita excesiva)
+        inline juce::Font mono (float height, bool /*bold*/ = false, float kerning = 0.02f)
+        {
+            return juce::Font (juce::FontOptions (monoTypeface(),
+                                                  height * 0.90f,
+                                                  juce::Font::plain)
+                                   .withKerningFactor (kerning));
         }
     }
 
-    // Dibuja texto con contorno negro suavizado (8 direcciones sub-píxel a 1.0 px con alpha 0.75f
-    // + sombra dura +2.0 px) y texto blanco puro (#FFFFFF) encima cuando hay skin de fondo activa.
+    // Dibuja texto con acabado editorial de estudio: sombra sólida nítida (+1.5 px a 0.85f)
+    // + micro-contorno sutil (0.75 px a 0.55f) y texto blanco puro (#FFFFFF) encima.
     inline void drawBrutalistText (juce::Graphics& g,
                                    const juce::String& text,
                                    juce::Rectangle<float> bounds,
@@ -124,18 +156,17 @@ namespace BackVerbUI
 
         if (withBlackStroke)
         {
-            const float o  = juce::jmax (0.85f, 1.0f * scale);
-            const float sh = juce::jmax (1.5f,  2.0f * scale);
+            const float sh = 1.5f * scale;
+            const float o  = 0.75f * scale;
 
             g.setColour (juce::Colours::black.withAlpha (0.85f));
             g.drawText (text, bounds.translated (sh, sh), justification, false);
 
-            static constexpr float d = 0.70710678f;
-            static constexpr float dx[8] = { -d,   0.0f,  d,   -1.0f, 1.0f, -d,   0.0f, d   };
-            static constexpr float dy[8] = { -d,  -1.0f, -d,    0.0f, 0.0f,  d,   1.0f, d   };
+            static constexpr float dx[4] = { -1.0f,  1.0f,  0.0f,  0.0f };
+            static constexpr float dy[4] = {  0.0f,  0.0f, -1.0f,  1.0f };
 
-            g.setColour (juce::Colours::black.withAlpha (0.75f));
-            for (int i = 0; i < 8; ++i)
+            g.setColour (juce::Colours::black.withAlpha (0.55f));
+            for (int i = 0; i < 4; ++i)
                 g.drawText (text, bounds.translated (dx[i] * o, dy[i] * o), justification, false);
 
             g.setColour (juce::Colours::white);
@@ -331,7 +362,7 @@ namespace BackVerbUI
         {
             auto* l = LookAndFeel_V4::createSliderTextBox (slider);
             l->setJustificationType (juce::Justification::centred);
-            l->setFont (Fonts::mono (14.5f, true));
+            l->setFont (Fonts::mono (14.0f, false));
             l->getProperties().set ("comicOutline", true);
             return l;
         }
@@ -527,7 +558,7 @@ namespace BackVerbUI
             {
                 const float h = (float) button.getHeight();
                 const float sc = h / 21.0f;
-                const auto font = Fonts::ui (10.5f * sc, true).withExtraKerningFactor (0.06f);
+                const auto font = Fonts::ui (10.5f * sc, true, 0.07f);
                 g.setFont (font);
 
                 auto bounds = button.getLocalBounds().toFloat();
@@ -580,9 +611,9 @@ namespace BackVerbUI
                 return;
             }
 
-            const float fontH = isCompact ? ((float) button.getHeight() * 0.40f)
-                                          : ((float) button.getHeight() * 0.42f);
-            g.setFont (Fonts::ui (fontH, true).withExtraKerningFactor (0.06f));
+            const float fontH = isCompact ? ((float) button.getHeight() * 0.41f)
+                                          : ((float) button.getHeight() * 0.43f);
+            g.setFont (Fonts::ui (fontH, true, 0.08f));
             g.setColour (textCol);
             g.drawFittedText (button.getButtonText(), button.getLocalBounds(), juce::Justification::centred, 1);
         }
@@ -621,7 +652,7 @@ namespace BackVerbUI
             g.fillEllipse (led);
 
             g.setColour (bypassed ? theme.text : (highlighted ? theme.text : theme.textDim));
-            g.setFont (Fonts::mono (h * 0.36f, true));
+            g.setFont (Fonts::ui (h * 0.37f, true, 0.08f));
             g.drawFittedText (button.getButtonText(),
                               r.withTrimmedLeft (h * 0.68f).reduced (2.0f, 0.0f).toNearestInt(),
                               juce::Justification::centred, 1);
