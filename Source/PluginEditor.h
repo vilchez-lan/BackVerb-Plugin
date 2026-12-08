@@ -33,6 +33,7 @@ public:
     void setStutterRepeats (int newRepIndex);   // 0 = 2, 1 = 4, 2 = 8, 3 = LOOP
     void setTremolo (int newTremoloIndex);      // 0 = OFF, 1 = 1/8, 2 = 1/16, 3 = 1/32
     void setEffectOn (bool isOn);
+    void setBpm (double newBpm);
 
     // ---- modo muestra
     void setPeaks (std::vector<float> mins, std::vector<float> maxs);
@@ -93,6 +94,7 @@ private:
     int stutterRepeatsIndex = 1;
     int tremoloIndex = 0;
     bool effectOn = true;
+    double bpm = 120.0;
 
     std::vector<float> peakMin, peakMax;
     float trimStart = 0.0f, trimEnd = 1.0f;

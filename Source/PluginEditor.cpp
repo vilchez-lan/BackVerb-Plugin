@@ -84,6 +84,17 @@ void ReverseEnvelopeDisplay::setEffectOn (bool isOn)
     }
 }
 
+void ReverseEnvelopeDisplay::setBpm (double newBpm)
+{
+    const double clamped = juce::jlimit (40.0, 240.0, newBpm);
+    if (! juce::approximatelyEqual (bpm, clamped))
+    {
+        bpm = clamped;
+        if (modeIndex == 1 && effectOn && hasPeaks())
+            repaint();
+    }
+}
+
 bool ReverseEnvelopeDisplay::isSupportedAudioFile (const juce::String& path)
 {
     const auto ext = juce::File (path).getFileExtension().toLowerCase();
@@ -718,7 +729,11 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
             }
         }
 
-        // ---- 2) Onda resultante procesada: barras verticales finas simétricas + brillo neón difuminado suave
+        // ---- 2) Onda resultante procesada: REVERSE continuo o pulsos rítmicos STUTTER en tiempo real
+        float stutterSplitX = -1.0f;
+        int stutterNumPulses = 0;
+        float stutterEndX = 0.0f;
+
         if (effectOn)
         {
             const int binStart = juce::jlimit (0, numBins - 1, juce::roundToInt (trimStart * (float) (numBins - 1)));
@@ -730,25 +745,70 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
             const float denom = std::exp (k) - 1.0f;
             const float decayBlend = juce::jlimit (0.0f, 0.75f, (decay - 0.2f) / 7.8f * 0.65f);
 
-            static constexpr int stutterCycles[3] = { 4, 8, 16 };
-            static constexpr int stutterReps[4]   = { 2, 4, 8, 0 };
-            static constexpr int tremCycles[4]    = { 0, 4, 8, 16 };
-            const int stutCount = stutterCycles[stutterRateIndex];
+            static constexpr double stutterQuarters[3] = { 0.5, 0.25, 0.125 }; // 1/8, 1/16, 1/32
+            static constexpr int stutterReps[4]        = { 2, 4, 8, 0 };        // 2, 4, 8, LOOP
+            static constexpr int tremCycles[4]         = { 0, 4, 8, 16 };
             const int repCount  = stutterReps[stutterRepeatsIndex];
             const int tremCount = tremCycles[tremoloIndex];
 
+            const double qtrSec    = 60.0 / juce::jlimit (40.0, 240.0, bpm);
+            const double sliceSec  = stutterQuarters[stutterRateIndex] * qtrSec;
+            const double eighthSec = 0.5 * qtrSec;
+            const double effSelSec = sampleSeconds > 0.05 ? sampleSeconds * (double) trimSpan : 2.0;
+
             const float xStart = juce::jmax (0.0f, normToX (trimStart));
             const float xEnd   = juce::jmin (w,    normToX (trimEnd));
+            const float selWidthPx = xEnd - xStart;
 
-            if (xEnd > xStart + barW)
+            if (selWidthPx > barW)
             {
                 struct WaveBar { float x; float halfBarH; };
-                std::vector<WaveBar> bars;
-                bars.reserve ((size_t) ((xEnd - xStart) / barStride) + 4);
+                std::vector<std::vector<WaveBar>> segments;
+                std::vector<WaveBar> currentSeg;
+                int prevSegKey = -1;
 
                 const float srcStepBins = (barStride / w) * (span / trimSpan) * (float) binSpan;
-                const float stutterVisualFrac = repCount > 0
-                    ? (float) repCount / (float) (repCount + stutCount)
+
+                // Parámetros visuales de los pulsos Stutter sincronizados a tasa (1/8, 1/16, 1/32) y repeticiones (2, 4, 8, LOOP)
+                int numPulses = 0;
+                float stutterVisualFrac = 1.0f;
+                int sliceBins = juce::jmax (2, binSpan / 8);
+
+                if (modeIndex == 1)
+                {
+                    sliceBins = juce::jmax (2, juce::roundToInt ((float) binSpan
+                        * juce::jlimit (0.04f, 0.50f, (float) (sliceSec / juce::jmax (0.10, effSelSec)))));
+
+                    if (repCount == 0)
+                    {
+                        const int baseEighths = juce::jlimit (3, 10, juce::roundToInt (effSelSec / eighthSec));
+                        numPulses = baseEighths * (1 << stutterRateIndex);
+                        stutterVisualFrac = 1.0f;
+                    }
+                    else
+                    {
+                        numPulses = repCount;
+                        const float baseEighthFrac = juce::jlimit (0.06f, 0.22f, (float) (eighthSec / juce::jmax (0.25, effSelSec)));
+                        const float unitSliceFrac  = baseEighthFrac / (float) (1 << stutterRateIndex);
+                        stutterVisualFrac = ((float) numPulses * unitSliceFrac) / ((float) numPulses * unitSliceFrac + 1.0f);
+
+                        const float minStutterPx = juce::jmin (selWidthPx * 0.78f, (float) numPulses * 12.0f * sc);
+                        stutterVisualFrac = juce::jlimit (0.05f, 0.85f,
+                                                          juce::jmax (stutterVisualFrac, minStutterPx / juce::jmax (1.0f, selWidthPx)));
+                        stutterSplitX = b.getX() + xStart + selWidthPx * stutterVisualFrac;
+                    }
+
+                    stutterNumPulses = numPulses;
+                    stutterEndX = b.getX() + xStart + selWidthPx * stutterVisualFrac;
+                }
+
+                const float pulsePx = (modeIndex == 1 && numPulses > 0)
+                    ? (selWidthPx * stutterVisualFrac) / (float) numPulses
+                    : selWidthPx;
+                const float gapPx = juce::jlimit (barStride * 0.9f, pulsePx * 0.36f,
+                                                  juce::jmax (barStride * 1.15f, pulsePx * 0.20f));
+                const float activeEnd = (pulsePx >= barStride * 2.0f)
+                    ? juce::jlimit (0.60f, 0.84f, 1.0f - (gapPx / juce::jmax (1.0f, pulsePx)))
                     : 1.0f;
 
                 const float firstX = std::ceil (xStart / barStride) * barStride;
@@ -759,6 +819,7 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
 
                     float fSrcBin = (float) binStart;
                     float envGain = 1.0f;
+                    int segKey = 0;
 
                     if (modeIndex == 0)
                     {
@@ -767,22 +828,62 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
                     }
                     else
                     {
-                        const int sliceBins = juce::jmax (2, binSpan / stutCount);
                         if (repCount == 0 || t < stutterVisualFrac)
                         {
-                            const float stutT = repCount == 0 ? t : (t / juce::jmax (0.0001f, stutterVisualFrac));
-                            const float cyclePos = stutT * (float) (repCount == 0 ? stutCount : repCount);
-                            const float slicePhase = std::fmod (cyclePos, 1.0f);
-                            fSrcBin = (float) binStart + slicePhase * (float) (sliceBins - 1);
+                            const float stutT = juce::jlimit (0.0f, 1.0f, t / juce::jmax (0.0001f, stutterVisualFrac));
+                            const float cyclePos = stutT * (float) juce::jmax (1, numPulses);
+                            const int pulseIdx = juce::jlimit (0, juce::jmax (0, numPulses - 1), (int) std::floor (cyclePos));
+                            const float slicePhase = cyclePos - (float) pulseIdx;
+
+                            // Pequeña separación limpia entre cada golpe del Stutter para distinguir el ritmo
+                            if (slicePhase > activeEnd)
+                            {
+                                if (! currentSeg.empty())
+                                {
+                                    segments.push_back (std::move (currentSeg));
+                                    currentSeg.clear();
+                                }
+                                prevSegKey = -1;
+                                continue;
+                            }
+
+                            const float activePhase = slicePhase / juce::jmax (0.01f, activeEnd);
+                            fSrcBin = (float) binStart + activePhase * (float) (sliceBins - 1);
+
+                            // Curva exponencial creciente de SWELL desde 0% hasta 100% + micro-fade del golpe
                             envGain = (std::exp (k * stutT) - 1.0f) / denom;
+                            if (activePhase > 0.88f)
+                                envGain *= juce::jlimit (0.25f, 1.0f, (1.0f - activePhase) / 0.12f * 0.75f + 0.25f);
+
+                            segKey = pulseIdx;
                         }
                         else
                         {
+                            // Frase completa al 100% tras completar las 2, 4 u 8 repeticiones Stutter
                             const float phraseT = (t - stutterVisualFrac) / juce::jmax (0.0001f, 1.0f - stutterVisualFrac);
+                            if (phraseT < 0.008f)
+                            {
+                                if (! currentSeg.empty())
+                                {
+                                    segments.push_back (std::move (currentSeg));
+                                    currentSeg.clear();
+                                }
+                                prevSegKey = -1;
+                                continue;
+                            }
+
                             fSrcBin = (float) binStart + phraseT * (float) (binSpan - 1);
                             envGain = 1.0f;
+                            segKey = numPulses + 100;
                         }
                     }
+
+                    if (segKey != prevSegKey && ! currentSeg.empty())
+                    {
+                        segments.push_back (std::move (currentSeg));
+                        currentSeg.clear();
+                    }
+                    prevSegKey = segKey;
 
                     float peakAmp = 0.0f;
                     if (srcStepBins <= 1.2f)
@@ -817,55 +918,78 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
                         envGain *= 0.15f + 0.85f * 0.5f * (1.0f - std::cos (juce::MathConstants<float>::twoPi * tremPhase));
                     }
 
-                    const float halfBar = juce::jmax (1.0f * sc, juce::jlimit (0.0f, 1.0f, peakAmp * envGain) * halfH);
-                    bars.push_back ({ b.getX() + x, halfBar });
+                    const float halfBar = juce::jmax (1.2f * sc, juce::jlimit (0.0f, 1.0f, peakAmp * envGain) * halfH);
+                    currentSeg.push_back ({ b.getX() + x, halfBar });
                 }
 
-                if (! bars.empty())
+                if (! currentSeg.empty())
+                    segments.push_back (std::move (currentSeg));
+
+                // Guías rítmicas sutiles de los cortes Stutter y línea divisoria hacia la frase completa
+                if (modeIndex == 1 && stutterNumPulses > 1)
                 {
-                    // Brillo neón difuminado suave detrás de las barras (sin contornos duros ni trazos huecos)
-                    auto buildGlowSilhouette = [&] (float extraPadY)
+                    const float stutOriginX = b.getX() + xStart;
+                    const float stutSpanX   = juce::jmax (1.0f, stutterEndX - stutOriginX);
+                    g.setColour (th.accent.withAlpha (0.14f));
+                    for (int p = 1; p < stutterNumPulses; ++p)
                     {
-                        juce::Path p;
-                        std::vector<juce::Point<float>> topPts, botPts;
-                        topPts.reserve (bars.size());
-                        botPts.reserve (bars.size());
+                        const float gx = stutOriginX + ((float) p / (float) stutterNumPulses) * stutSpanX;
+                        if (gx > b.getX() && gx < b.getRight())
+                            g.drawLine (gx, midY - halfH * 0.82f, gx, midY + halfH * 0.82f, 1.0f);
+                    }
 
-                        for (const auto& bar : bars)
-                        {
-                            const float cx = bar.x + barW * 0.5f;
-                            const float h  = bar.halfBarH + extraPadY;
-                            topPts.emplace_back (cx, midY - h);
-                            botPts.emplace_back (cx, midY + h);
-                        }
+                    if (stutterSplitX > b.getX() && stutterSplitX < b.getRight())
+                    {
+                        g.setColour (th.text.withAlpha (0.28f));
+                        g.drawLine (stutterSplitX, midY - halfH * 0.92f, stutterSplitX, midY + halfH * 0.92f, 1.2f * sc);
+                    }
+                }
 
-                        p.startNewSubPath (topPts.front());
-                        for (size_t i = 1; i + 1 < topPts.size(); ++i)
-                            p.quadraticTo (topPts[i], (topPts[i] + topPts[i + 1]) * 0.5f);
-                        p.lineTo (topPts.back());
+                auto buildGlowSilhouette = [&] (const std::vector<WaveBar>& seg, float extraPadY)
+                {
+                    juce::Path p;
+                    std::vector<juce::Point<float>> topPts, botPts;
+                    topPts.reserve (seg.size());
+                    botPts.reserve (seg.size());
 
-                        for (size_t i = botPts.size(); i-- > 0;)
-                        {
-                            if (i == botPts.size() - 1 || i == 0)
-                                p.lineTo (botPts[i]);
-                            else
-                                p.quadraticTo (botPts[i], (botPts[i] + botPts[i - 1]) * 0.5f);
-                        }
-                        p.closeSubPath();
-                        return p;
-                    };
+                    for (const auto& bar : seg)
+                    {
+                        const float cx = bar.x + barW * 0.5f;
+                        const float h  = bar.halfBarH + extraPadY;
+                        topPts.emplace_back (cx, midY - h);
+                        botPts.emplace_back (cx, midY + h);
+                    }
 
-                    if (bars.size() >= 2)
+                    p.startNewSubPath (topPts.front());
+                    for (size_t i = 1; i + 1 < topPts.size(); ++i)
+                        p.quadraticTo (topPts[i], (topPts[i] + topPts[i + 1]) * 0.5f);
+                    p.lineTo (topPts.back());
+
+                    for (size_t i = botPts.size(); i-- > 0;)
+                    {
+                        if (i == botPts.size() - 1 || i == 0)
+                            p.lineTo (botPts[i]);
+                        else
+                            p.quadraticTo (botPts[i], (botPts[i] + botPts[i - 1]) * 0.5f);
+                    }
+                    p.closeSubPath();
+                    return p;
+                };
+
+                // Brillo neón difuminado suave por segmento (sin unir visualmente los cortes separados del Stutter)
+                for (const auto& seg : segments)
+                {
+                    if (seg.size() >= 2)
                     {
                         g.setColour (th.accent.withAlpha (0.06f));
-                        g.fillPath (buildGlowSilhouette (7.5f * sc));
+                        g.fillPath (buildGlowSilhouette (seg, 7.5f * sc));
 
                         g.setColour (th.accent.withAlpha (0.14f));
-                        g.fillPath (buildGlowSilhouette (3.0f * sc));
+                        g.fillPath (buildGlowSilhouette (seg, 3.0f * sc));
                     }
-                    else
+                    else if (seg.size() == 1)
                     {
-                        const auto& bar = bars.front();
+                        const auto& bar = seg.front();
                         g.setColour (th.accent.withAlpha (0.06f));
                         g.fillRoundedRectangle (bar.x - 4.0f * sc, midY - bar.halfBarH - 7.5f * sc,
                                                 barW + 8.0f * sc, (bar.halfBarH + 7.5f * sc) * 2.0f, 5.0f * sc);
@@ -873,10 +997,13 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
                         g.fillRoundedRectangle (bar.x - 2.0f * sc, midY - bar.halfBarH - 3.0f * sc,
                                                 barW + 4.0f * sc, (bar.halfBarH + 3.0f * sc) * 2.0f, 3.0f * sc);
                     }
+                }
 
-                    // Barras verticales finas y densas simétricas sobre el resplandor neón
-                    g.setColour (th.accent.brighter (0.18f).withAlpha (0.98f));
-                    for (const auto& bar : bars)
+                // Barras verticales finas y densas simétricas sobre el resplandor neón
+                g.setColour (th.accent.brighter (0.18f).withAlpha (0.98f));
+                for (const auto& seg : segments)
+                {
+                    for (const auto& bar : seg)
                     {
                         g.fillRoundedRectangle (bar.x, midY - bar.halfBarH,
                                                 barW, bar.halfBarH * 2.0f, barRadius);
@@ -1032,17 +1159,26 @@ void ReverseEnvelopeDisplay::paint (juce::Graphics& g)
         drawZoomBtn (getMinusButtonRect(), "-", -1);
         drawZoomBtn (getPlusButtonRect(),  "+",  1);
 
-        // ---- etiqueta discreta superior (SAMPLE total + zoom + modo CLEAN si effectOn=OFF)
+        // ---- etiqueta discreta superior (SAMPLE total + zoom + modo STUTTER / CLEAN)
         juce::String infoText = "SAMPLE  " + juce::String (sampleSeconds, 2) + " s";
         if (isZoomed())
             infoText += "  |  " + juce::String (1.0f / viewSpan(), 1) + "x";
         if (! effectOn)
+        {
             infoText += "  |  CLEAN";
+        }
+        else if (modeIndex == 1)
+        {
+            static constexpr const char* rateLabels[3] = { "1/8", "1/16", "1/32" };
+            static constexpr const char* repLabels[4]  = { "2x", "4x", "8x", "LOOP" };
+            infoText += "  |  STUTTER " + juce::String (repLabels[stutterRepeatsIndex])
+                      + " " + juce::String (rateLabels[stutterRateIndex]);
+        }
 
         g.setColour (effectOn ? th.textDim : th.text);
         g.setFont (Fonts::mono (10.5f * sc, true));
         g.drawText (infoText,
-                    juce::Rectangle<float> (b.getX() + 10.0f * sc, b.getY() + 6.0f * sc, 280.0f * sc, 16.0f * sc),
+                    juce::Rectangle<float> (b.getX() + 10.0f * sc, b.getY() + 6.0f * sc, 340.0f * sc, 16.0f * sc),
                     juce::Justification::centredLeft, false);
 
         // ---- etiqueta discreta y limpia con la duración exacta del recorte (esquina inferior izquierda)
@@ -1838,6 +1974,7 @@ void BackVerbAudioProcessorEditor::updateTempoDisplay()
 {
     const double shownBpm = isTempoSynced ? processorRef.getLastHostBpm() : currentManualBpm;
     bpmControl.setDisplayBpm (shownBpm, isTempoSynced);
+    display.setBpm (shownBpm);
 }
 
 void BackVerbAudioProcessorEditor::applyPreset (int index)
@@ -1917,11 +2054,11 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
         laf.drawPanel (g, *r, s);
     }
 
-    // ---- logo (barras de amplitud creciente) + título BACKVERB
+    // ---- logo (barras de amplitud creciente) + título BACKVERB (+14 px de ancho para lectura íntegra)
     {
         const float bw = 3.0f * s, gap = 1.4f * s;
         const float logoH = 22.0f * s;
-        const float x0 = 26.0f * s;
+        const float x0 = 25.0f * s;
         const float yBottom = headerPanel.getCentreY() + logoH * 0.5f;
         static constexpr float fr[5] = { 0.22f, 0.38f, 0.58f, 0.80f, 1.00f };
 
@@ -1940,7 +2077,7 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
 
         drawBrutalistText (g,
                            "BACKVERB",
-                           juce::Rectangle<float> (51.0f * s, headerPanel.getY(), 97.0f * s, headerPanel.getHeight()),
+                           juce::Rectangle<float> (50.0f * s, headerPanel.getY(), 111.0f * s, headerPanel.getHeight()),
                            Fonts::ui (15.5f * s, true, 0.16f),
                            hasBg ? juce::Colours::white : th.text,
                            juce::Justification::centredLeft,
@@ -1956,7 +2093,7 @@ void BackVerbAudioProcessorEditor::paint (juce::Graphics& g)
 
         drawBrutalistText (g,
                            "REPEATS",
-                           juce::Rectangle<float> (206.0f * s, 44.0f * s, 66.0f * s, 21.0f * s),
+                           juce::Rectangle<float> (216.0f * s, 44.0f * s, 66.0f * s, 21.0f * s),
                            repFont, repCol, juce::Justification::centredRight, hasBg, s);
     }
 
@@ -2004,16 +2141,16 @@ void BackVerbAudioProcessorEditor::resized()
     knobPanel    = R (16.0f, 342.0f, 668.0f, 126.0f);
 
     // cabecera: logo/título | fila 1: REVERSE/STUTTER + 1/8..1/32 | fila 2: REPEATS 2/4/8/∞ | presets/paleta/ON/BYPASS
-    modeReverseBtn.setBounds (R (150.0f, 17.0f, 60.0f, 23.0f).toNearestInt());
-    modeStutterBtn.setBounds (R (212.0f, 17.0f, 60.0f, 23.0f).toNearestInt());
+    modeReverseBtn.setBounds (R (164.0f, 17.0f, 58.0f, 23.0f).toNearestInt());
+    modeStutterBtn.setBounds (R (224.0f, 17.0f, 58.0f, 23.0f).toNearestInt());
 
     for (size_t i = 0; i < stutterButtons.size(); ++i)
-        stutterButtons[i].setBounds (R (278.0f + (float) i * 35.0f, 17.0f, 33.0f, 23.0f).toNearestInt());
+        stutterButtons[i].setBounds (R (287.0f + (float) i * 34.0f, 17.0f, 32.0f, 23.0f).toNearestInt());
 
     for (size_t i = 0; i < repeatButtons.size(); ++i)
-        repeatButtons[i].setBounds (R (278.0f + (float) i * 26.0f, 44.0f, 24.0f, 21.0f).toNearestInt());
+        repeatButtons[i].setBounds (R (287.0f + (float) i * 25.0f, 44.0f, 23.0f, 21.0f).toNearestInt());
 
-    presetBox.setBounds      (R (392.0f, 28.0f, 112.0f, 28.0f).toNearestInt());
+    presetBox.setBounds      (R (395.0f, 28.0f, 109.0f, 28.0f).toNearestInt());
     paletteButton.setBounds  (R (510.0f, 28.0f,  28.0f, 28.0f).toNearestInt());
     effectOnButton.setBounds (R (544.0f, 28.0f,  48.0f, 28.0f).toNearestInt());
     bypassButton.setBounds   (R (598.0f, 28.0f,  78.0f, 28.0f).toNearestInt());
@@ -2660,6 +2797,14 @@ void BackVerbAudioProcessorEditor::timerCallback()
     const bool hasSample  = processorRef.hasSample();
     const bool previewing = processorRef.isPreviewing();
     const bool zoomed     = hasSample && ! rec && display.isZoomed();
+
+    // Sincronización directa con APVTS para que la vista previa del modo STUTTER responda siempre al instante
+    if (auto* pMode = apvts.getRawParameterValue (BackVerb::ParamID::mode))
+        display.setMode (juce::jlimit (0, 1, juce::roundToInt (pMode->load())));
+    if (auto* pRate = apvts.getRawParameterValue (BackVerb::ParamID::stutterRate))
+        display.setStutterRate (juce::jlimit (0, 2, juce::roundToInt (pRate->load())));
+    if (auto* pReps = apvts.getRawParameterValue (BackVerb::ParamID::stutterRepeats))
+        display.setStutterRepeats (juce::jlimit (0, 3, juce::roundToInt (pReps->load())));
 
     display.setRecording (rec, processorRef.getRecordedSeconds());
     display.setPlayhead (previewing ? processorRef.getPreviewProgress() : -1.0f);
